@@ -10,6 +10,10 @@ import {ExitLib} from "./libraries/ExitLib.sol";
 import {TransactionLib} from "./libraries/TransactionLib.sol";
 import {FinancialAssertionLib} from "./libraries/FinancialAssertionLib.sol";
 
+interface IUpgradeGate {
+    function noteRegistration(address user) external;
+}
+
 /**
  * @title AssetRegistry
  * @notice Layer 1 smart contract for the Privacy-Preserving Right to Be Forgotten (RTBF) framework described in the accompanying research.
@@ -34,7 +38,7 @@ import {FinancialAssertionLib} from "./libraries/FinancialAssertionLib.sol";
  *
  * ## RTBF Exit Flow
  *
- *   1. User calls `requestExit()` (or admin calls `adminProcessExit()`).
+ *   1. An exit is authorised in one of three ways: the user calls `requestExit()` themselves, the user signs an off-chain request that the platform submits through `exitUser()`, or the platform calls `exitUser()` for a user whose inactivity is provable on-chain. There is no unconditional admin exit.
  *   2. Assets are dispositioned per the user's InactivePolicy. TRANSFER_TO_SYSTEM/TRANSFER_TO_USER derive a fresh transactionId for the new holder (same as a voluntary transfer) and L2 re-keys that asset's L3 data to them; BURN derives no transactionId and the asset's data is destroyed along with the rest.
  *   3. `KeyDestructionRequested` is emitted with all of the user's transaction IDs, plus the disposition transactionId/new-owner pairs above. L2 re-keys the disposed-but-transferred assets first, then destroys every Kr still bound to the exiting user, rendering their un-transferred encrypted data in L3 permanently inaccessible.
  *   4. L2 generates a ZKP proof of key destruction and calls `recordErasureProof()`, which stores the proof hash on-chain for audit.
@@ -50,11 +54,24 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
 
     bytes32 public constant ADMIN_ROLE = keccak256("ADMIN_ROLE");
 
+    uint256 public constant DEFAULT_INACTIVITY_PERIOD = 365 days;
+    uint256 public constant MIN_INACTIVITY_PERIOD = 30 days;
+    uint256 public constant MAX_EXIT_WINDOW = 30 days;
+
+    // EIP-712 typed data for a user's signed exit request (see exitUser).
+    bytes32 private constant EIP712_DOMAIN_TYPEHASH =
+        keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
+    // The nonce is the user's cancellation count, so a signature cannot be replayed after the user cancels.
+    bytes32 private constant EXIT_REQUEST_TYPEHASH = keccak256("ExitRequest(address user,uint256 deadline,uint256 nonce)");
+
     struct User {
         bool isRegistered;
         bool isActive;
         bool isRejected;
     }
+
+    /// @notice What authorised an exit. Every exit emits ExitAuthorized with one of these.
+    enum ExitBasis { SELF, SIGNATURE, INACTIVITY }
 
     /// @notice Who can open the Explorer at all — a separate axis from any
     ///         individual asset's own isPublic flag (see AssetLib.Asset).
@@ -65,11 +82,6 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
         string name;
     }
 
-    struct UserAssets {
-        address user;
-        AssetInfo[] assets;
-    }
-
     struct OwnershipRecord {
         address from;
         address to;
@@ -77,6 +89,7 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
         uint256 timestamp;
         AssetLib.EventType eventType;
         bool keyDestroyed; // true = L2 key is gone, L3 data permanently inaccessible
+        bool hidden; // true = hidden from third parties. They see from/to/transactionId blanked, the two parties and the admin see the data and this flag
     }
 
     struct AssetHistory {
@@ -122,6 +135,28 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
     bool public platformDefaultAssetVisibility;
     ExplorerAccessMode public explorerAccessMode;
     FinancialAssertionLib.Registry private _assertions;
+    // Last own action (backs the inactivity proof) and the scheduled exit, packed into one slot so that
+    // _touch() reads and writes a single word.
+    struct Activity {
+        uint64 last;
+        uint64 exitDue;
+        bool exitByInactivity;
+        // The visibility the user had before the exit window hid them, restored when the exit is cancelled.
+        bool savedAssetsPublic;
+        bool savedTransactionsPublic;
+    }
+    mapping(address => Activity) private _activity;
+    // 0 means DEFAULT_INACTIVITY_PERIOD, so a proxy upgraded from an older version needs no migration.
+    uint256 private _inactivityPeriod;
+    // Once set, only this contract can upgrade the proxy (see UpgradeGate). Set at most once.
+    address public upgradeGate;
+    // Seconds a scheduled exit waits before it can be finalised, so the user can still cancel while assets
+    // are intact. One window serves both a requested exit and an exit by inactivity. 0 executes at once.
+    uint256 public exitWindow;
+    // The platform stops paying to schedule a signed exit once a user has cancelled more often than this.
+    // Self-service exit is never refused.
+    uint256 public freeCancellations;
+    mapping(address => uint256) public exitCancellations;
 
     // -------------------------------------------------------------------------
     // Events: Core operations
@@ -152,6 +187,13 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
     // Events: RTBF / Exit  (consumed by L2 key-management and L3 storage)
     // -------------------------------------------------------------------------
     event ExitRequested(address indexed user, uint256 timestamp);
+    event ExitAuthorized(address indexed user, address indexed executor, ExitBasis basis);
+    event InactivityPeriodUpdated(uint256 period);
+    event ExitScheduled(address indexed user, uint256 executeAfter, ExitBasis basis);
+    event ExitCancelled(address indexed user, uint256 cancellations);
+    event ExitPolicyUpdated(uint256 window, uint256 freeCancellations);
+    event UpgradeGateSet(address indexed gate);
+    event RecordVisibilityUpdated(uint256 indexed assetId, uint256 index, address indexed party, bool hidden);
     event AssetDispositioned(uint256 indexed assetId, address indexed from, address indexed to, AssetLib.DispositionType disposition, uint256 transactionId);
     event AssetBurned(uint256 indexed assetId, address indexed owner);
     event KeyDestructionRequested(address indexed user, uint256[] assetIds, uint256[] dispositionTxIds, address[] newOwners, uint256[] transactionIds);
@@ -194,11 +236,14 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
         userConfigs[msg.sender] = UserConfigLib.defaultConfig();
         _userList.push(msg.sender);
 
+        if (upgradeGate != address(0)) IUpgradeGate(upgradeGate).noteRegistration(msg.sender);
+
         uint256 txId = _transactions.record(msg.sender);
         emit UserRegistered(msg.sender, txId);
     }
 
     function approveUser(address _user) external onlyRole(ADMIN_ROLE) {
+        _activity[_user].last = uint64(block.timestamp);
         require(users[_user].isRegistered, "User not registered");
         require(!users[_user].isActive, "User already active");
         require(!users[_user].isRejected, "User has been rejected");
@@ -232,6 +277,7 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
     // -------------------------------------------------------------------------
 
     function setVisibility(bool _assetsPublic, bool _transactionsPublic) external onlyRegisteredAndActive {
+        _touch();
         userConfigs[msg.sender].setVisibility(_assetsPublic, _transactionsPublic);
         emit VisibilityUpdated(msg.sender, _assetsPublic, _transactionsPublic);
     }
@@ -244,6 +290,7 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
             require(users[beneficiary].isRegistered, "Beneficiary must be a registered user");
             require(users[beneficiary].isActive, "Beneficiary must be active");
         }
+        _touch();
         userConfigs[msg.sender].setInactivePolicy(policy, beneficiary);
         emit InactivePolicyUpdated(msg.sender, policy, beneficiary);
     }
@@ -257,6 +304,7 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
     // -------------------------------------------------------------------------
 
     function createAsset(string memory _name) external onlyRegisteredAndActive returns (uint256) {
+        _touch();
         uint256 txId = _transactions.record(msg.sender);
         uint256 assetId = _assets.create(_name, msg.sender, txId, platformDefaultAssetVisibility);
         emit AssetCreated(assetId, msg.sender, _name, txId);
@@ -296,6 +344,7 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
     function setAssetVisibility(uint256 _assetId, bool _isPublic) external {
         require(_assets.exists(_assetId), "Asset does not exist");
         require(_assets.assetToOwner[_assetId] == msg.sender, "You do not own this asset");
+        _touch();
         _assets.setVisibility(_assetId, _isPublic);
         emit AssetVisibilityUpdated(_assetId, _isPublic);
     }
@@ -323,6 +372,7 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
         require(users[_to].isActive, "Recipient is not active");
         require(_assets.assetToOwner[_assetId] == msg.sender, "You do not own this asset");
 
+        _touch();
         uint256 txId = _transactions.recordForBothParties(msg.sender, _to);
         _assets.transfer(_assetId, msg.sender, _to, txId, AssetLib.EventType.TRANSFERRED);
         emit AssetTransferred(_assetId, msg.sender, _to, txId);
@@ -359,6 +409,7 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
             require(_counterparty != msg.sender, "Counterparty cannot be yourself");
             require(users[_counterparty].isRegistered && users[_counterparty].isActive, "Counterparty must be a registered, active user");
         }
+        _touch();
         txId = _transactions.record(msg.sender);
         _assertions.create(txId, msg.sender, _counterparty);
         emit FinancialAssertionRequested(_assetId, msg.sender, _counterparty, txId);
@@ -377,6 +428,7 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
      *         — see FinancialAssertionLib.isReadyForApproval.
      */
     function confirmFinancialAssertion(uint256 _txId) external {
+        _touch();
         bool bothConfirmed = _assertions.confirm(_txId, msg.sender);
         emit FinancialAssertionConfirmed(_txId, msg.sender, bothConfirmed, block.timestamp);
     }
@@ -428,17 +480,192 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
      */
     function requestExit() external onlyRegisteredAndActive {
         require(msg.sender != systemAddress, "System address cannot exit");
-        _processExit(msg.sender);
+        emit ExitAuthorized(msg.sender, msg.sender, ExitBasis.SELF);
+        _scheduleExit(msg.sender, ExitBasis.SELF);
     }
 
     /**
-     * @notice Admin/oracle-initiated exit for regulatory or legal compliance.
+     * @notice The one entry point for a platform-executed exit. The platform
+     *         submits and pays the gas, but cannot exit a user on its own
+     *         word: the call must carry either the user's signature or an
+     *         inactivity that the contract itself can verify.
+     *
+     *         - Non-empty `_signature`: the user's EIP-712 ExitRequest(user,
+     *           deadline), signed off-chain at no cost to them. Single-use,
+     *           because the exit deactivates the account, and bounded by the
+     *           deadline. Externally owned accounts and ERC-1271 contract
+     *           wallets are both supported.
+     *         - Empty `_signature`: proof of inactivity. The user has not
+     *           acted on their own account for longer than inactivityPeriod().
      */
-    function adminProcessExit(address _user) external onlyRole(ADMIN_ROLE) {
+    function exitUser(address _user, uint256 _deadline, bytes calldata _signature)
+        external
+        onlyRole(ADMIN_ROLE)
+    {
+        _requireExitable(_user);
+        ExitBasis basis = _authorizeExit(_user, _deadline, _signature);
+        emit ExitAuthorized(_user, msg.sender, basis);
+        _scheduleExit(_user, basis);
+    }
+
+    // Starts the exit window, or executes at once when no window is configured.
+    function _scheduleExit(address _user, ExitBasis _basis) private {
+        Activity storage a = _activity[_user];
+        require(a.exitDue == 0, "Exit already pending");
+        uint256 window = exitWindow;
+        if (window == 0) {
+            _processExit(_user);
+            return;
+        }
+        a.exitDue = uint64(block.timestamp + window);
+        a.exitByInactivity = _basis == ExitBasis.INACTIVITY;
+        UserConfigLib.Config storage c = userConfigs[_user];
+        a.savedAssetsPublic = c.assetsPublic;
+        a.savedTransactionsPublic = c.transactionsPublic;
+        c.assetsPublic = false;
+        c.transactionsPublic = false;
+        emit ExitScheduled(_user, block.timestamp + window, _basis);
+    }
+
+    /// @notice Executes a scheduled exit once its window has elapsed. Only the user or an admin (L2 runs
+    ///         with an admin key) can call it, so the user can always finish their own exit.
+    function finalizeExit(address _user) external {
+        require(msg.sender == _user || hasRole(ADMIN_ROLE, msg.sender), "Not authorised to finalize");
+        Activity storage a = _activity[_user];
+        require(a.exitDue != 0, "No exit pending");
+        require(block.timestamp >= a.exitDue, "Exit window has not elapsed");
+        a.exitDue = 0;
+        a.exitByInactivity = false;
+        _processExit(_user);
+    }
+
+    /// @notice The user cancels their own pending exit and pays the gas themselves. Each cancel counts.
+    function cancelExit() external {
+        Activity storage a = _activity[msg.sender];
+        require(a.exitDue != 0, "No exit pending");
+        a.exitDue = 0;
+        a.exitByInactivity = false;
+        _restoreVisibility(msg.sender, a);
+        emit ExitCancelled(msg.sender, ++exitCancellations[msg.sender]);
+    }
+
+    /// @notice The scheduled exit of a user, due == 0 when none is pending.
+    function pendingExit(address _user) external view returns (uint256 due, bool byInactivity) {
+        Activity storage a = _activity[_user];
+        return (a.exitDue, a.exitByInactivity);
+    }
+
+    /// @notice The window is capped, so the platform cannot postpone an exit beyond one month.
+    function setExitPolicy(uint256 _window, uint256 _freeCancellations) external onlyRole(ADMIN_ROLE) {
+        require(_window <= MAX_EXIT_WINDOW, "Window above maximum");
+        exitWindow = _window;
+        freeCancellations = _freeCancellations;
+        emit ExitPolicyUpdated(_window, _freeCancellations);
+    }
+
+    function _authorizeExit(address _user, uint256 _deadline, bytes calldata _signature)
+        private
+        view
+        returns (ExitBasis)
+    {
+        if (_signature.length == 0) {
+            require(_isInactive(_user), "User is not provably inactive");
+            return ExitBasis.INACTIVITY;
+        }
+        require(block.timestamp <= _deadline, "Exit request expired");
+        require(exitCancellations[_user] <= freeCancellations, "Free cancellations used up");
+        bytes32 digest = keccak256(abi.encodePacked(
+            "\x19\x01",
+            exitDomainSeparator(),
+            keccak256(abi.encode(EXIT_REQUEST_TYPEHASH, _user, _deadline, exitCancellations[_user]))
+        ));
+        require(_isValidSignature(_user, digest, _signature), "Invalid exit signature");
+        return ExitBasis.SIGNATURE;
+    }
+
+    /// @notice EIP-712 domain separator that exit signatures are bound to.
+    function exitDomainSeparator() public view returns (bytes32) {
+        return keccak256(abi.encode(
+            EIP712_DOMAIN_TYPEHASH,
+            keccak256("PrivacyChain AssetRegistry"),
+            keccak256("1"),
+            block.chainid,
+            address(this)
+        ));
+    }
+
+    /// @notice How long a user must be inactive before the platform may exit them without a signature.
+    function inactivityPeriod() public view returns (uint256) {
+        return _inactivityPeriod == 0 ? DEFAULT_INACTIVITY_PERIOD : _inactivityPeriod;
+    }
+
+    /// @notice Changing this is public (event) and floored, so the platform cannot shorten it to near zero.
+    function setInactivityPeriod(uint256 _period) external onlyRole(ADMIN_ROLE) {
+        require(_period >= MIN_INACTIVITY_PERIOD, "Inactivity period below minimum");
+        _inactivityPeriod = _period;
+        emit InactivityPeriodUpdated(_period);
+    }
+
+    /// @notice Timestamp of the user's last own action, 0 if none is recorded.
+    function lastActivity(address _user) external view returns (uint256) {
+        return _activity[_user].last;
+    }
+
+    /// @notice True when exitUser() would accept an inactivity proof for this user.
+    function isProvablyInactive(address _user) external view returns (bool) {
+        return users[_user].isActive && _isInactive(_user);
+    }
+
+    function _isInactive(address _user) private view returns (bool) {
+        uint256 last = _activity[_user].last;
+        return last != 0 && block.timestamp >= last + inactivityPeriod();
+    }
+
+    // Records that the caller acted on their own account. Receiving an asset
+    // does not count, otherwise anyone could keep a dormant account "active".
+    function _restoreVisibility(address _user, Activity storage a) private {
+        UserConfigLib.Config storage c = userConfigs[_user];
+        c.assetsPublic = a.savedAssetsPublic;
+        c.transactionsPublic = a.savedTransactionsPublic;
+    }
+
+    // A pending exit freezes the account, except that an exit scheduled by inactivity is cancelled by any
+    // action of the user, since that action disproves the inactivity.
+    function _touch() private {
+        Activity storage a = _activity[msg.sender];
+        if (a.exitDue != 0) {
+            require(a.exitByInactivity, "Exit pending");
+            a.exitDue = 0;
+            a.exitByInactivity = false;
+            _restoreVisibility(msg.sender, a);
+            emit ExitCancelled(msg.sender, exitCancellations[msg.sender]);
+        }
+        a.last = uint64(block.timestamp);
+    }
+
+    // EOAs: ECDSA. Contract wallets: ERC-1271 isValidSignature(bytes32,bytes).
+    function _isValidSignature(address _user, bytes32 _digest, bytes calldata _sig) private view returns (bool) {
+        if (_user.code.length == 0) return _recover(_digest, _sig) == _user;
+        (bool ok, bytes memory ret) = _user.staticcall(abi.encodeWithSelector(0x1626ba7e, _digest, _sig));
+        return ok && ret.length >= 32 && bytes4(abi.decode(ret, (bytes32))) == bytes4(0x1626ba7e);
+    }
+
+    // Minimal ECDSA recovery (65-byte r||s||v, low-s only). OpenZeppelin's
+    // ECDSA library needs the Cancun target, which this project does not use.
+    function _recover(bytes32 _digest, bytes calldata _sig) private pure returns (address signer) {
+        if (_sig.length != 65) return address(0);
+        bytes32 r = bytes32(_sig[0:32]);
+        bytes32 s = bytes32(_sig[32:64]);
+        uint8 v = uint8(_sig[64]);
+        if (uint256(s) > 0x7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D576E7357A4501DDFE92F46681B20A0) return address(0);
+        if (v != 27 && v != 28) return address(0);
+        signer = ecrecover(_digest, v, r, s);
+    }
+
+    function _requireExitable(address _user) private view {
         require(users[_user].isRegistered, "User not registered");
         require(users[_user].isActive, "User is not active");
         require(_user != systemAddress, "System address cannot exit");
-        _processExit(_user);
     }
 
     /**
@@ -512,33 +739,14 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
         return _userList;
     }
 
-    function getAllUsersWithAssets() external view onlyRole(ADMIN_ROLE) returns (UserAssets[] memory) {
-        uint256 len = _userList.length;
-        UserAssets[] memory result = new UserAssets[](len);
-        for (uint256 i = 0; i < len; i++) {
-            address user = _userList[i];
-            uint256[] memory ids = _assets.getUserAssets(user);
-            AssetInfo[] memory assetInfos = new AssetInfo[](ids.length);
-            for (uint256 j = 0; j < ids.length; j++) {
-                assetInfos[j] = AssetInfo({id: ids[j], name: _assets.assets[ids[j]].name});
-            }
-            result[i] = UserAssets({user: user, assets: assetInfos});
-        }
-        return result;
+    // Registrations are public through UserRegistered, so enumerating them is not gated. RegistryViews
+    // pages through them.
+    function userCount() external view returns (uint256) {
+        return _userList.length;
     }
 
-    function getAllAssets() external view onlyRole(ADMIN_ROLE) returns (AssetInfo[] memory) {
-        uint256 total = _assets.nextAssetId;
-        uint256 count = 0;
-        for (uint256 i = 0; i < total; i++) {
-            if (_assets.assets[i].exists) count++;
-        }
-        AssetInfo[] memory result = new AssetInfo[](count);
-        uint256 idx = 0;
-        for (uint256 i = 0; i < total; i++) {
-            if (_assets.assets[i].exists) result[idx++] = AssetInfo({id: i, name: _assets.assets[i].name});
-        }
-        return result;
+    function userAt(uint256 _index) external view returns (address) {
+        return _userList[_index];
     }
 
     /**
@@ -642,8 +850,28 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
         return result;
     }
 
+    /// @notice A user's transaction IDs. Returns an empty list to a third party when the user set transactionsPublic to false.
     function getUserTransactions(address _user) external view returns (uint256[] memory) {
+        if (msg.sender != _user && !hasRole(ADMIN_ROLE, msg.sender) && !_isTransactionsPublic(_user)) {
+            return new uint256[](0);
+        }
         return _transactions.getUserTransactions(_user);
+    }
+
+    /**
+     * @notice Hide (or show again) one record of an asset's ownership history.
+     *         Either party to the record may hide it, and it stays hidden
+     *         while any party wants it hidden. Hidden records are blanked for
+     *         everyone except the two parties and the admin. This is a
+     *         display control: the underlying events remain readable in the
+     *         chain's logs, so nothing sensitive may be put in them.
+     */
+    function setRecordHidden(uint256 _assetId, uint256 _index, bool _hidden) external {
+        AssetLib.OwnershipEvent storage ev = _assets.ownershipHistory[_assetId][_index];
+        require(ev.from == msg.sender || ev.to == msg.sender, "Not a party to this record");
+        _touch();
+        _assets.recordHidden[_assetId][_index][msg.sender] = _hidden;
+        emit RecordVisibilityUpdated(_assetId, _index, msg.sender, _hidden);
     }
 
     function nextTransactionId() external view returns (uint256) {
@@ -667,7 +895,7 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
     // -------------------------------------------------------------------------
 
     /**
-     * @dev Core exit logic shared by requestExit() and adminProcessExit().
+     * @dev Core exit logic shared by requestExit() and exitUser().
      *
      *      TRANSFER_TO_SYSTEM/TRANSFER_TO_USER dispositions record a real
      *      transaction (same TransactionLib.recordForBothParties() call a
@@ -758,6 +986,7 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
         OwnershipRecord[] memory chain = new OwnershipRecord[](history.length);
         address[] memory seenOwners = new address[](history.length);
         uint256 uniqueCount = 0;
+        bool viewerIsAdmin = hasRole(ADMIN_ROLE, msg.sender);
 
         for (uint256 i = 0; i < history.length; i++) {
             AssetLib.OwnershipEvent memory ev = history[i];
@@ -774,14 +1003,28 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
                 keyDestroyed = _hasExited(ev.to);
             }
 
-            chain[i] = OwnershipRecord({
-                from: ev.from,
-                to: ev.to,
-                transactionId: ev.transactionId,
-                timestamp: ev.timestamp,
-                eventType: ev.eventType,
-                keyDestroyed: keyDestroyed
-            });
+            bool hiddenFromOthers = _isRecordHidden(_assetId, i, ev);
+            if (hiddenFromOthers && !viewerIsAdmin && msg.sender != ev.from && msg.sender != ev.to) {
+                chain[i] = OwnershipRecord({
+                    from: address(0),
+                    to: address(0),
+                    transactionId: type(uint256).max,
+                    timestamp: ev.timestamp,
+                    eventType: ev.eventType,
+                    keyDestroyed: false,
+                    hidden: true
+                });
+            } else {
+                chain[i] = OwnershipRecord({
+                    from: ev.from,
+                    to: ev.to,
+                    transactionId: ev.transactionId,
+                    timestamp: ev.timestamp,
+                    eventType: ev.eventType,
+                    keyDestroyed: keyDestroyed,
+                    hidden: hiddenFromOthers
+                });
+            }
 
             // Count unique owners in the `to` field, excluding system and zero address
             address newOwner = ev.to;
@@ -813,6 +1056,27 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
      *      (registered, deactivated, and an exit timestamp was recorded).
      *      Returns false for address(0) and systemAddress — neither can exit.
      */
+    function _isTransactionsPublic(address _addr) private view returns (bool) {
+        return _addr == address(0) || _addr == systemAddress || userConfigs[_addr].transactionsPublic;
+    }
+
+    // A record is hidden from third parties when a party hid it, or when
+    // either party turned transactionsPublic off.
+    function _isRecordHidden(
+        uint256 _assetId,
+        uint256 _index,
+        AssetLib.OwnershipEvent memory _ev
+    ) private view returns (bool) {
+        mapping(address => bool) storage hiddenBy = _assets.recordHidden[_assetId][_index];
+        return hiddenBy[_ev.from] || hiddenBy[_ev.to]
+            || !_isTransactionsPublic(_ev.from) || !_isTransactionsPublic(_ev.to);
+    }
+
+    /// @notice Whether `_party` has asked for this record to be hidden (lets a UI show the right toggle).
+    function recordHiddenBy(uint256 _assetId, uint256 _index, address _party) external view returns (bool) {
+        return _assets.recordHidden[_assetId][_index][_party];
+    }
+
     function _hasExited(address _addr) private view returns (bool) {
         if (_addr == address(0) || _addr == systemAddress) return false;
         return users[_addr].isRegistered
@@ -820,9 +1084,17 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
             && _exitStore.getTimestamp(_addr) != 0;
     }
 
-    function _authorizeUpgrade(address newImplementation)
-        internal
-        onlyRole(ADMIN_ROLE)
-        override
-    {}
+    /// @notice Hands the upgrade right to an UpgradeGate. Irreversible, so a later
+    ///         admin cannot route around the announcement delay.
+    function setUpgradeGate(address _gate) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        require(upgradeGate == address(0), "Upgrade gate already set");
+        require(_gate.code.length > 0, "Not a contract");
+        upgradeGate = _gate;
+        emit UpgradeGateSet(_gate);
+    }
+
+    function _authorizeUpgrade(address) internal view virtual override {
+        if (upgradeGate == address(0)) _checkRole(ADMIN_ROLE);
+        else require(msg.sender == upgradeGate, "Upgrade must go through the gate");
+    }
 }

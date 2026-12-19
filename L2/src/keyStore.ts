@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import * as fs from 'fs';
 import * as path from 'path';
+import { createHash } from 'crypto';
 import { config } from './config';
 import { deriveKr, generateNonce, encryptBuffer, decryptBuffer } from './crypto';
 
@@ -45,6 +46,11 @@ export class KeyStore {
       );
       CREATE INDEX IF NOT EXISTS idx_keys_user ON keys(userAddress);
 
+      CREATE TABLE IF NOT EXISTS meta (
+        name  TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS asset_txids (
         assetId  TEXT PRIMARY KEY,
         txId     TEXT NOT NULL
@@ -65,6 +71,23 @@ export class KeyStore {
       CREATE INDEX IF NOT EXISTS idx_assertions_asset ON financial_assertions(assetId);
       CREATE INDEX IF NOT EXISTS idx_assertions_counterparty ON financial_assertions(counterparty);
     `);
+    const cols = (this.db.prepare('PRAGMA table_info(keys)').all() as { name: string }[]).map(c => c.name);
+    if (!cols.includes('nonceExportedAt')) this.db.exec('ALTER TABLE keys ADD COLUMN nonceExportedAt INTEGER');
+    if (!cols.includes('recoverable')) this.db.exec('ALTER TABLE keys ADD COLUMN recoverable INTEGER NOT NULL DEFAULT 1');
+    this.pinMasterSalt();
+  }
+
+  // The master salt is part of every Kr and of every recovery, so it is fixed for
+  // the life of the database. The first start records a SHA-256 fingerprint of it
+  // and every later start must present the same salt, or L2 refuses to run.
+  private pinMasterSalt(): void {
+    const fingerprint = createHash('sha256').update('privacychain-salt-v1|' + config.masterSalt, 'utf8').digest('hex');
+    const row = this.db.prepare("SELECT value FROM meta WHERE name = 'masterSaltFingerprint'").get() as { value: string } | undefined;
+    if (!row) {
+      this.db.prepare("INSERT INTO meta (name, value) VALUES ('masterSaltFingerprint', ?)").run(fingerprint);
+    } else if (row.value !== fingerprint) {
+      throw new Error('L2_MASTER_SALT differs from the salt this database was created with. The salt is immutable: changing it would make every stored key and every recovery unusable.');
+    }
   }
 
   storeKey(txId: string, userAddress: string): void {
@@ -111,11 +134,51 @@ export class KeyStore {
   // for RTBF exit), this must not touch any other keys the same owner holds.
   // Used for reject/decline (a rejected asset or financial assertion) — its
   // owner's other, unrelated keys must stay untouched.
+  // Also withdraws recoverability: a transfer, reject or decline ends the user's
+  // claim on the data, so a nonce they exported earlier must stop being usable.
   destroyKey(txId: string): void {
     this.db.prepare(`
-      UPDATE keys SET destroyed = 1, destroyedAt = ?, encryptedKr = '', nonce = NULL
+      UPDATE keys SET destroyed = 1, destroyedAt = ?, encryptedKr = '', nonce = NULL, recoverable = 0
       WHERE txId = ? AND destroyed = 0
     `).run(Date.now(), txId);
+  }
+
+  // Hands the owner the nonce of a live key, so they can re-open the data after
+  // their own exit. L2 keeps its copy until then, and destroyKeysForUser deletes it.
+  exportNonces(userAddress: string, txIds?: string[]): { txId: string; nonce: string }[] {
+    const rows = this.db
+      .prepare('SELECT txId, nonce FROM keys WHERE userAddress = ? AND destroyed = 0 AND nonce IS NOT NULL')
+      .all(userAddress.toLowerCase()) as { txId: string; nonce: string }[];
+    const picked = txIds ? rows.filter(r => txIds.includes(r.txId)) : rows;
+    const mark = this.db.prepare('UPDATE keys SET nonceExportedAt = COALESCE(nonceExportedAt, ?) WHERE txId = ?');
+    const now = Date.now();
+    for (const r of picked) mark.run(now, r.txId);
+    return picked;
+  }
+
+  getExportedTxIds(userAddress: string): string[] {
+    const rows = this.db
+      .prepare('SELECT txId FROM keys WHERE userAddress = ? AND nonceExportedAt IS NOT NULL')
+      .all(userAddress.toLowerCase()) as { txId: string }[];
+    return rows.map(r => r.txId);
+  }
+
+  // Re-derives Kr from a user-held nonce for a key that was destroyed by the
+  // user's own exit. Whether the nonce is right is decided by the AES-GCM tag
+  // when L3 decrypts, so nothing derived from the nonce is stored here.
+  recoveryKey(txId: string, userAddress: string, nonceHex: string):
+    | { ok: true; key: Buffer }
+    | { ok: false; reason: 'NOT_FOUND' | 'NOT_OWNER' | 'STILL_LIVE' | 'NOT_EXPORTED' | 'NOT_RECOVERABLE' | 'BAD_NONCE' } {
+    const row = this.db
+      .prepare('SELECT userAddress, destroyed, recoverable, nonceExportedAt FROM keys WHERE txId = ?')
+      .get(txId) as { userAddress: string; destroyed: number; recoverable: number; nonceExportedAt: number | null } | undefined;
+    if (!row) return { ok: false, reason: 'NOT_FOUND' };
+    if (row.userAddress !== userAddress.toLowerCase()) return { ok: false, reason: 'NOT_OWNER' };
+    if (!row.destroyed) return { ok: false, reason: 'STILL_LIVE' };
+    if (row.nonceExportedAt === null) return { ok: false, reason: 'NOT_EXPORTED' };
+    if (!row.recoverable) return { ok: false, reason: 'NOT_RECOVERABLE' };
+    if (!/^[0-9a-f]{64}$/i.test(nonceHex)) return { ok: false, reason: 'BAD_NONCE' };
+    return { ok: true, key: deriveKr(txId, Buffer.from(nonceHex, 'hex')) };
   }
 
   // The address a txId's key is currently bound to — reflects re-keying, so

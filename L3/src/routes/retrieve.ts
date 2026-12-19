@@ -4,14 +4,15 @@ import { decryptData } from '../crypto.js';
 import { fetchKey } from '../l2Client.js';
 import { getCid } from '../cidStore.js';
 
-// Shared by both routes below. The blob is fetched before the key, on
-// purpose: even once Kr is destroyed (410), this still proves the
-// encrypted blob remains on IPFS — cryptographic erasure, not deletion.
+// Shared by both routes below: fetches the encrypted blob before checking
+// the key, so a destroyed-key response can still show the blob exists —
+// the core cryptographic-erasure demo.
 async function respondWithDecrypted(
   res: Response,
   cid: string,
   txId: string,
   extra: Record<string, unknown> = {},
+  suppliedKey?: Buffer,
 ): Promise<void> {
   let encryptedBlob: Buffer;
   try {
@@ -21,7 +22,7 @@ async function respondWithDecrypted(
     return;
   }
 
-  const key = await fetchKey(txId);
+  const key = suppliedKey ?? await fetchKey(txId);
   if (!key) {
     res.status(410).json({
       error: 'Cryptographic erasure complete — decryption key has been destroyed.',
@@ -37,6 +38,10 @@ async function respondWithDecrypted(
     const data = JSON.parse(plaintext.toString('utf8'));
     res.json({ ok: true, cid, txId, ...extra, data });
   } catch {
+    if (suppliedKey) {
+      res.status(403).json({ error: 'The supplied key does not decrypt this data.' });
+      return;
+    }
     res.status(500).json({ error: 'Decryption failed — data may be corrupted.' });
   }
 }
@@ -61,8 +66,8 @@ export function retrieveRouter(): Router {
 
   // GET /retrieve/by-tx/:txId?dataType=USER_PII|ASSET_METADATA
   // Resolves the CID internally via L3's own index, so callers never need
-  // to know or handle a raw CID for the metadata case — L2 doesn't track
-  // CIDs at all, only txIds.
+  // to know or handle a raw CID for the metadata case. L3 is fully
+  // self-contained for this lookup; L2 doesn't track CIDs.
   router.get('/by-tx/:txId', async (req, res) => {
     const { txId } = req.params;
     const dataType = req.query.dataType as string | undefined;
@@ -79,6 +84,23 @@ export function retrieveRouter(): Router {
     }
 
     await respondWithDecrypted(res, cid, txId, { dataType });
+  });
+
+  // POST /retrieve/recover  { txId, key, cid? , dataType? }
+  // Decrypts with a key L2 re-derived from a user-held nonce, instead of
+  // fetching one from L2. Reached only through L2's /recovery/retrieve.
+  router.post('/recover', async (req, res) => {
+    const { txId, key, cid, dataType } = req.body as { txId?: string; key?: string; cid?: string; dataType?: string };
+    if (!txId || !key || (!cid && !dataType)) {
+      res.status(400).json({ error: 'txId, key and one of cid or dataType are required.' });
+      return;
+    }
+    const target = cid ?? getCid(txId, dataType!);
+    if (!target) {
+      res.status(404).json({ error: 'No data stored for this (txId, dataType) pair.', txId, dataType });
+      return;
+    }
+    await respondWithDecrypted(res, target, txId, dataType ? { dataType } : {}, Buffer.from(key, 'hex'));
   });
 
   return router;

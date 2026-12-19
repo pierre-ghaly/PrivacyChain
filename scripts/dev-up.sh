@@ -16,7 +16,8 @@
 #   7. Starts the Frontend dev server (if Frontend/package.json exists).
 #
 # Flags:
-#   --no-seed    skip fixture seeding (deploy-only)
+#   --no-seed      skip fixture seeding (deploy-only)
+#   --no-frontend  leave the Frontend dev server off (used by the benchmarks)
 #
 # Press Ctrl+C to stop everything cleanly.
 # -----------------------------------------------------------------------------
@@ -42,11 +43,13 @@ if [ "$CURRENT_NODE_MAJOR" -lt "$REQUIRED_NODE_MAJOR" ]; then
 fi
 
 RUN_SEED=1
+RUN_FRONTEND=1
 for arg in "$@"; do
   case "$arg" in
     --no-seed) RUN_SEED=0 ;;
+    --no-frontend) RUN_FRONTEND=0 ;;
     -h|--help)
-      echo "Usage: $0 [--no-seed]"
+      echo "Usage: $0 [--no-seed] [--no-frontend]"
       exit 0 ;;
     *) echo "Unknown flag: $arg" >&2; exit 1 ;;
   esac
@@ -153,7 +156,7 @@ rm -f "$ROOT/SmartContracts/.openzeppelin/unknown-31337.json"
 
 # --- Start Hardhat node ------------------------------------------------------
 log "Starting Hardhat node (log: $HARDHAT_LOG)..."
-(cd "$ROOT/SmartContracts" && exec npx hardhat node) > "$HARDHAT_LOG" 2>&1 &
+(cd "$ROOT/SmartContracts" && CHAIN_BLOCK_INTERVAL_MS="${CHAIN_BLOCK_INTERVAL_MS:-1000}" exec npx hardhat node) > "$HARDHAT_LOG" 2>&1 &
 HARDHAT_PID=$!
 
 log "Waiting for Hardhat node on $HARDHAT_RPC ..."
@@ -176,7 +179,8 @@ done
 
 # --- Deploy contracts --------------------------------------------------------
 log "Deploying contracts to localhost..."
-(cd "$ROOT/SmartContracts" && npx hardhat run scripts/deploy.ts --network localhost)
+# Short windows keep the demo and the e2e run quick. A real deployment keeps the 30 day default.
+(cd "$ROOT/SmartContracts" && EXIT_WINDOW_SECONDS="${EXIT_WINDOW_SECONDS:-8}" npx hardhat run scripts/deploy.ts --network localhost)
 
 if [[ ! -f "$DEPLOYMENT_FILE" ]]; then
   error "Deployment artifact not found at $DEPLOYMENT_FILE"; exit 1
@@ -191,7 +195,7 @@ CONTRACT_ADDR=$(node -e "console.log(require('$DEPLOYMENT_FILE').contracts.Asset
 rm -f "$ROOT/L2/.data/keys.db"
 # L2 must start BEFORE seeding so it catches all events emitted during seed.
 log "Starting L2 key-management service on :${L2_PORT} (log: $L2_LOG)..."
-(cd "$ROOT/L2" && exec npx tsx src/index.ts) > "$L2_LOG" 2>&1 &
+(cd "$ROOT/L2" && L2_EXIT_POLL_MS="${L2_EXIT_POLL_MS:-1500}" exec npx tsx src/index.ts) > "$L2_LOG" 2>&1 &
 L2_PID=$!
 wait_for_http "http://127.0.0.1:${L2_PORT}/health" "L2" "$L2_PID" 30
 
@@ -265,7 +269,7 @@ cat <<BANNER
 BANNER
 
 # --- Frontend ----------------------------------------------------------------
-if [[ -f "$ROOT/Frontend/package.json" ]]; then
+if [[ "$RUN_FRONTEND" -eq 1 && -f "$ROOT/Frontend/package.json" ]]; then
   log "Starting Frontend dev server..."
   if [[ ! -d "$ROOT/Frontend/node_modules" ]]; then
     log "Installing Frontend dependencies (first-time)..."
@@ -275,7 +279,7 @@ if [[ -f "$ROOT/Frontend/package.json" ]]; then
   FRONTEND_PID=$!
   wait "$FRONTEND_PID"
 else
-  warn "Frontend/package.json not found — skipping frontend startup."
+  [[ "$RUN_FRONTEND" -eq 1 ]] && warn "Frontend/package.json not found — skipping frontend startup."
   log "L1 + L2 + L3 are running. Press Ctrl+C to stop."
   wait "$HARDHAT_PID"
 fi

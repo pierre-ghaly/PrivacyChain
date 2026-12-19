@@ -74,3 +74,12 @@ export async function rekeyMetadata(params: {
   }
   return body as RekeyResult;
 }
+
+// Decrypts with a key L2 re-derived from a user-held nonce. L3 never sees the nonce.
+export function recoverData(params: { txId: string; key: string; cid?: string; dataType?: string }): Promise<ProxyResult> {
+  return proxy('/retrieve/recover', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+}

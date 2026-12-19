@@ -26,6 +26,9 @@ interface UserRegistryState {
   isRegistered: boolean;
   isActive: boolean;
   isRejected: boolean;
+  // True once the user has not acted on their own account for longer than the
+  // contract's inactivity period, the only case where exitUser() accepts no signature.
+  provablyInactive: boolean;
 }
 
 // Mirrors L2/src/keyStore.ts's FinancialAssertion + the decrypted content
@@ -215,11 +218,19 @@ export default function AdminPage() {
             args: [userAddress],
           }) as [boolean, boolean, boolean];
 
+          const provablyInactive = await publicClient.readContract({
+            address: ASSET_REGISTRY_ADDRESS,
+            abi: ASSET_REGISTRY_ABI,
+            functionName: 'isProvablyInactive',
+            args: [userAddress],
+          }) as boolean;
+
           return {
             address: userAddress,
             isRegistered: userData[0],
             isActive: userData[1],
             isRejected: userData[2],
+            provablyInactive,
           };
         })
       );
@@ -326,7 +337,7 @@ export default function AdminPage() {
     }
   };
 
-  // admin-initiated RTBF exit — identical on-chain effect to the user's own requestExit()
+  // Platform-executed exit on proof of inactivity (no signature) — same on-chain effect as the user's own requestExit()
   const handleForceExit = async (userAddress: string) => {
     setIsForcingExit(true);
     const toastId = toast.loading(`Forcing RTBF exit for ${userAddress.slice(0, 6)}...${userAddress.slice(-4)}...`);
@@ -334,8 +345,8 @@ export default function AdminPage() {
       await writeContractAsync({
         address: ASSET_REGISTRY_ADDRESS,
         abi: ASSET_REGISTRY_ABI,
-        functionName: 'adminProcessExit',
-        args: [userAddress],
+        functionName: 'exitUser',
+        args: [userAddress, 0n, '0x'],
         gas: 500000n,
       });
       toast.success("User exit processed. Assets dispositioned and keys destruction requested.", { id: toastId });
@@ -386,6 +397,7 @@ export default function AdminPage() {
         abi: ASSET_REGISTRY_ABI,
         functionName: 'getAssetHistory',
         args: [BigInt(assetId)],
+        account: userWalletAddress,
       }) as any;
       
       setCurrentAssetHistoryChain(historyData.chain || []);
@@ -1079,9 +1091,11 @@ export default function AdminPage() {
                         ) : (
                           <button
                             onClick={() => setForceExitTarget(user.address)}
-                            className="bg-red-50 text-red-600 border border-red-200 text-[11px] font-bold px-3 py-1.5 rounded-xl hover:bg-red-100 transition-all"
+                            disabled={!user.provablyInactive}
+                            title={user.provablyInactive ? undefined : "An active user can only be exited with their own signature. This unlocks after the inactivity period."}
+                            className="bg-red-50 text-red-600 border border-red-200 text-[11px] font-bold px-3 py-1.5 rounded-xl hover:bg-red-100 transition-all disabled:opacity-40 disabled:cursor-not-allowed"
                           >
-                            Force Exit (RTBF)
+                            Exit Inactive User
                           </button>
                         )}
                       </td>
@@ -1244,9 +1258,9 @@ export default function AdminPage() {
       {forceExitTarget && (
         <div className="fixed inset-0 bg-black/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <Card className="w-full max-w-md p-6 bg-white shadow-2xl">
-            <h3 className="text-lg font-bold text-red-600 mb-2">Confirm Admin-Forced Exit</h3>
+            <h3 className="text-lg font-bold text-red-600 mb-2">Confirm Exit of Inactive User</h3>
             <p className="text-xs text-gray-500 mb-4 leading-relaxed">
-              This immediately runs the full RTBF exit protocol for this user on their behalf:
+              The contract has verified that this user has been inactive for longer than the inactivity period. This runs the full RTBF exit protocol for this user on their behalf:
               their assets are dispositioned per their configured inactive policy, all reference
               keys still bound to them are destroyed on L2, and an erasure proof is anchored. This
               cannot be undone.
@@ -1268,7 +1282,7 @@ export default function AdminPage() {
                 onClick={() => handleForceExit(forceExitTarget)}
                 className="flex-1 py-2.5 bg-red-600 text-white rounded-xl text-xs font-bold disabled:opacity-50"
               >
-                Confirm Force Exit
+                Confirm Exit
               </button>
             </div>
           </Card>

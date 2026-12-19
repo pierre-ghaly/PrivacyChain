@@ -2,6 +2,7 @@ import { Router } from 'express';
 import type { KeyStore } from '../keyStore';
 import { requireAuth } from '../auth';
 import { isAdminL1 } from '../l1Client';
+import { isUpgradeCurrent, upgradeLockedBody } from '../upgradeGate';
 import { storeData, storeImage, retrieveData, retrieveByTx } from '../l3Client';
 
 // The only path the Frontend uses to reach L3 — never directly. Every route
@@ -21,6 +22,10 @@ export function l3ProxyRouter(keyStore: KeyStore): Router {
       res.status(403).json({ error: 'Not authorized to write this transaction.' });
       return;
     }
+    if (!(await isUpgradeCurrent(owner))) {
+      res.status(423).json(await upgradeLockedBody(owner));
+      return;
+    }
     const { status, body } = await storeData({ txId, dataType, data });
     res.status(status).json(body);
   });
@@ -34,6 +39,10 @@ export function l3ProxyRouter(keyStore: KeyStore): Router {
     const owner = keyStore.getKeyOwner(txId);
     if (!owner || owner !== req.authAddress) {
       res.status(403).json({ error: 'Not authorized to write this transaction.' });
+      return;
+    }
+    if (!(await isUpgradeCurrent(owner))) {
+      res.status(423).json(await upgradeLockedBody(owner));
       return;
     }
     const { status, body } = await storeImage({ txId, imageData, mimeType });
@@ -54,6 +63,10 @@ export function l3ProxyRouter(keyStore: KeyStore): Router {
     const isOwner = !!owner && owner === req.authAddress;
     if (!isOwner && !(await isAdminL1(req.authAddress!))) {
       res.status(403).json({ error: 'Not authorized to read this transaction.' });
+      return;
+    }
+    if (owner && !(await isUpgradeCurrent(owner))) {
+      res.status(423).json(await upgradeLockedBody(owner));
       return;
     }
     const { status, body } = await retrieveData(cid, txId);
@@ -77,6 +90,10 @@ export function l3ProxyRouter(keyStore: KeyStore): Router {
     const owner = keyStore.getKeyOwner(txId);
     if (!owner || owner !== req.authAddress) {
       res.status(403).json({ error: 'Not authorized to view this transaction.' });
+      return;
+    }
+    if (!(await isUpgradeCurrent(owner))) {
+      res.status(423).json(await upgradeLockedBody(owner));
       return;
     }
     const { status, body } = await retrieveByTx(txId, dataType);

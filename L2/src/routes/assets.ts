@@ -3,6 +3,7 @@ import { config } from '../config';
 import type { KeyStore } from '../keyStore';
 import { getAssetDetailL1, getAllAssetsDetailL1, isAdminL1, isAssetPubliclyVisibleL1, type L1AssetDetail } from '../l1Client';
 import { requireAuth } from '../auth';
+import { isUpgradeCurrent } from '../upgradeGate';
 
 // Fetches and decrypts ASSET_METADATA from L3 for a given txId. L3 resolves
 // the CID internally via its own index — L2 doesn't track CIDs at all.
@@ -38,7 +39,10 @@ async function buildFullAsset(
   keyStore: KeyStore,
 ): Promise<Record<string, unknown>> {
   const txId = keyStore.getAssetTxId(l1.id.toString());
-  const { erased, data: metadata, cid: metadataCid } = await fetchL3Metadata(txId ?? '');
+  const locked = !(await isUpgradeCurrent(l1.owner));
+  const { erased, data: metadata, cid: metadataCid } = locked
+    ? { erased: false, data: null, cid: null }
+    : await fetchL3Metadata(txId ?? '');
 
   return {
     // --- L1: public, immutable ---
@@ -50,9 +54,11 @@ async function buildFullAsset(
     owner:     l1.owner,
     isPublic:  l1.isPublic,
     // --- L3: encrypted, erasable ---
-    metadata: erased
-      ? { erased: true, note: 'Cryptographic erasure complete — RTBF exit processed.' }
-      : metadata,
+    metadata: locked
+      ? { locked: true, note: 'Hidden until the owner approves the current platform upgrade.' }
+      : erased
+        ? { erased: true, note: 'Cryptographic erasure complete — RTBF exit processed.' }
+        : metadata,
     // L2 index references (useful for direct L3 calls)
     txId:        txId ?? null,
     metadataCid: metadataCid ?? null,

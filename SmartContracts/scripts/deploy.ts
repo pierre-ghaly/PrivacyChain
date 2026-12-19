@@ -13,6 +13,13 @@ import * as path from "path";
  * Environment variables:
  *   SYSTEM_ADDRESS  (optional) — overrides the canonical system address.
  *                   Defaults to the deployer if not set.
+ *   UPGRADE_DELAY_SECONDS (optional) — minimum time between announcing and
+ *                   executing an upgrade. Defaults to 2 days.
+ *   EXIT_WINDOW_SECONDS (optional) — how long a
+ *                   scheduled exit, requested or by inactivity, waits before it
+ *                   can be finalised (cap 30 days). Default 30 days.
+ *   FREE_CANCELLATIONS (optional) — cancellations after which the platform
+ *                   stops paying to schedule a signed exit. Defaults to 3.
  *
  * Usage:
  *   npx hardhat run scripts/deploy.ts --network <network>
@@ -38,8 +45,31 @@ async function main() {
   const proxyAddress = await assetRegistry.getAddress();
   console.log("AssetRegistry Proxy:", proxyAddress);
 
+  // From here on only the gate can upgrade the proxy, after a public announcement and a delay.
+  const upgradeDelay = Number(process.env.UPGRADE_DELAY_SECONDS ?? 2 * 24 * 3600);
+  const Gate = await ethers.getContractFactory("UpgradeGate");
+  const currentImpl = await upgrades.erc1967.getImplementationAddress(proxyAddress);
+  const gate = await Gate.deploy(proxyAddress, upgradeDelay, currentImpl);
+  await gate.waitForDeployment();
+  await (await assetRegistry.setUpgradeGate(await gate.getAddress())).wait();
+  console.log("UpgradeGate:       ", await gate.getAddress(), `(delay ${upgradeDelay}s)`);
+
+  const day = 24 * 3600;
+  const exitWindow = Number(process.env.EXIT_WINDOW_SECONDS ?? 30 * day);
+  const freeCancellations = Number(process.env.FREE_CANCELLATIONS ?? 3);
+  await (await assetRegistry.setExitPolicy(exitWindow, freeCancellations)).wait();
+  console.log("Exit window:       ", `${exitWindow}s, ${freeCancellations} free cancellations`);
+
+  // Stateless admin reads kept out of the registry for contract size, safe to redeploy.
+  const Views = await ethers.getContractFactory("RegistryViews");
+  const views = await Views.deploy(proxyAddress);
+  await views.waitForDeployment();
+  console.log("RegistryViews:     ", await views.getAddress());
+
   // Export deployment artifact to the shared folder so the frontend can consume it.
   const artifact = await artifacts.readArtifact("AssetRegistry");
+  const gateArtifact = await artifacts.readArtifact("UpgradeGate");
+  const viewsArtifact = await artifacts.readArtifact("RegistryViews");
   const chainId = Number((await ethers.provider.getNetwork()).chainId);
 
   const deployment = {
@@ -52,6 +82,14 @@ async function main() {
       AssetRegistry: {
         address: proxyAddress,
         abi: artifact.abi,
+      },
+      UpgradeGate: {
+        address: await gate.getAddress(),
+        abi: gateArtifact.abi,
+      },
+      RegistryViews: {
+        address: await views.getAddress(),
+        abi: viewsArtifact.abi,
       },
     },
   };

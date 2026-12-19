@@ -1,6 +1,7 @@
 import { expect } from "chai";
 import { anyValue } from "@nomicfoundation/hardhat-chai-matchers/withArgs";
 import { ethers, upgrades } from "hardhat";
+import { time } from "@nomicfoundation/hardhat-network-helpers";
 import { AssetRegistry } from "../typechain-types";
 import { SignerWithAddress } from "@nomicfoundation/hardhat-ethers/signers";
 
@@ -219,7 +220,7 @@ describe("AssetRegistry", function () {
   });
 
   // ---------------------------------------------------------------------------
-  // RTBF Exit — TRANSFER_TO_SYSTEM (default policy)
+  // RTBF Exit — TRANSFER_TO_SYSTEM (opt-in)
   // ---------------------------------------------------------------------------
 
   describe("RTBF Exit — TRANSFER_TO_SYSTEM", function () {
@@ -229,6 +230,7 @@ describe("AssetRegistry", function () {
     beforeEach(async function () {
       assetId0 = await giveAssetToUser(user1, "Property A");
       assetId1 = await giveAssetToUser(user1, "Property B");
+      await assetRegistry.connect(user1).setInactivePolicy(0, ethers.ZeroAddress);
     });
 
     it("should transfer all assets to systemAddress and deactivate user", async function () {
@@ -324,6 +326,15 @@ describe("AssetRegistry", function () {
   // ---------------------------------------------------------------------------
 
   describe("RTBF Exit — BURN", function () {
+    it("should burn by default when the user never set an inactive policy", async function () {
+      const assetId = await giveAssetToUser(user1, "Default Policy Asset");
+
+      await assetRegistry.connect(user1).requestExit();
+
+      expect(await assetRegistry.assetToOwner(assetId)).to.equal(ethers.ZeroAddress);
+      expect((await assetRegistry.assets(assetId)).exists).to.be.false;
+    });
+
     it("should burn all assets and deactivate user", async function () {
       const assetId = await giveAssetToUser(user1, "Sensitive Doc");
 
@@ -363,9 +374,9 @@ describe("AssetRegistry", function () {
       expect(historyBefore.chain[idx].transactionId).to.not.equal(ethers.MaxUint256);
       expect(historyBefore.chain[idx].keyDestroyed).to.be.false;
 
-      // user2's own exit re-dispositions the asset onward (default TRANSFER_TO_SYSTEM,
-      // since user2 never called setInactivePolicy) — the chain grows by one more
-      // record, so we assert on the fixed index captured above, not "last record".
+      // user2's own exit dispositions the asset onward (default BURN, since user2
+      // never called setInactivePolicy). The chain can grow by further records, so
+      // we assert on the fixed index captured above, not "last record".
       await assetRegistry.connect(user2).requestExit();
 
       const historyAfter = await assetRegistry.getAssetHistory(assetId);
@@ -377,29 +388,510 @@ describe("AssetRegistry", function () {
   // Admin-initiated exit
   // ---------------------------------------------------------------------------
 
-  describe("Admin Exit", function () {
-    it("should allow admin to force-process a user exit", async function () {
-      const assetId = await giveAssetToUser(user1, "Estate");
+  describe("Inactivity exit (exitUser without a signature)", function () {
+    const YEAR = 365 * 24 * 3600;
 
-      await assetRegistry.connect(admin).adminProcessExit(user1.address);
+    it("should refuse to exit an active user without their signature", async function () {
+      await giveAssetToUser(user1, "Estate");
+      await expect(assetRegistry.connect(admin).exitUser(user1.address, 0, "0x"))
+        .to.be.revertedWith("User is not provably inactive");
+      expect(await assetRegistry.isProvablyInactive(user1.address)).to.be.false;
+    });
+
+    it("should exit a user who has been inactive for the whole period", async function () {
+      const assetId = await giveAssetToUser(user1, "Estate");
+      await assetRegistry.connect(user1).setInactivePolicy(0, ethers.ZeroAddress);
+      await time.increase(YEAR + 1);
+      expect(await assetRegistry.isProvablyInactive(user1.address)).to.be.true;
+
+      await expect(assetRegistry.connect(admin).exitUser(user1.address, 0, "0x"))
+        .to.emit(assetRegistry, "ExitAuthorized").withArgs(user1.address, admin.address, 2);
 
       expect(await assetRegistry.assetToOwner(assetId)).to.equal(system.address);
       expect((await assetRegistry.users(user1.address)).isActive).to.be.false;
     });
 
-    it("should reject admin exit for unregistered address", async function () {
-      await expect(
-        assetRegistry.connect(admin).adminProcessExit(user2.address)
-      ).to.be.revertedWith("User not registered");
+    it("should restart the clock when the user acts on their own account", async function () {
+      await giveAssetToUser(user1, "Estate");
+      await time.increase(YEAR - 100);
+      await assetRegistry.connect(user1).setVisibility(true, true);
+      await time.increase(200);
+      await expect(assetRegistry.connect(admin).exitUser(user1.address, 0, "0x"))
+        .to.be.revertedWith("User is not provably inactive");
     });
 
-    it("should reject admin exit for already-deactivated user", async function () {
+    it("should not count receiving an asset as activity", async function () {
+      await giveAssetToUser(user1, "A");
+      await time.increase(YEAR - 100);
+      const id = await giveAssetToUser(user2, "B");
+      await assetRegistry.connect(user2).transferAsset(id, user1.address);
+      await time.increase(200);
+      expect(await assetRegistry.isProvablyInactive(user1.address)).to.be.true;
+    });
+
+    it("should not treat a user with no recorded activity as inactive", async function () {
+      await assetRegistry.connect(user3).registerUser();
+      expect(await assetRegistry.lastActivity(user3.address)).to.equal(0n);
+      await time.increase(2 * YEAR);
+      expect(await assetRegistry.isProvablyInactive(user3.address)).to.be.false;
+    });
+
+    it("should reject exit for an unregistered or already-exited user", async function () {
+      await expect(assetRegistry.connect(admin).exitUser(user2.address, 0, "0x"))
+        .to.be.revertedWith("User not registered");
       await giveAssetToUser(user1, "X");
       await assetRegistry.connect(user1).requestExit();
+      await time.increase(YEAR + 1);
+      await expect(assetRegistry.connect(admin).exitUser(user1.address, 0, "0x"))
+        .to.be.revertedWith("User is not active");
+    });
 
-      await expect(
-        assetRegistry.connect(admin).adminProcessExit(user1.address)
-      ).to.be.revertedWith("User is not active");
+    it("should let the admin change the period but never below the minimum", async function () {
+      await expect(assetRegistry.connect(admin).setInactivityPeriod(29 * 24 * 3600))
+        .to.be.revertedWith("Inactivity period below minimum");
+      await expect(assetRegistry.connect(admin).setInactivityPeriod(30 * 24 * 3600))
+        .to.emit(assetRegistry, "InactivityPeriodUpdated").withArgs(30 * 24 * 3600);
+      expect(await assetRegistry.inactivityPeriod()).to.equal(30n * 24n * 3600n);
+      await expect(assetRegistry.connect(user1).setInactivityPeriod(YEAR)).to.be.reverted;
+    });
+
+    it("should default the period to 365 days", async function () {
+      expect(await assetRegistry.inactivityPeriod()).to.equal(BigInt(YEAR));
+    });
+
+    it("should record every self-service exit with the SELF basis", async function () {
+      await giveAssetToUser(user1, "X");
+      await expect(assetRegistry.connect(user1).requestExit())
+        .to.emit(assetRegistry, "ExitAuthorized").withArgs(user1.address, user1.address, 0);
+    });
+  });
+
+  describe("Exit window", function () {
+    const DAY = 24 * 3600;
+    const YEAR = 365 * DAY;
+    const types = { ExitRequest: [{ name: "user", type: "address" }, { name: "deadline", type: "uint256" }, { name: "nonce", type: "uint256" }] };
+
+    async function sign(signer: SignerWithAddress, deadline: bigint, nonce: bigint) {
+      return signer.signTypedData({
+        name: "PrivacyChain AssetRegistry",
+        version: "1",
+        chainId: (await ethers.provider.getNetwork()).chainId,
+        verifyingContract: await assetRegistry.getAddress(),
+      }, types, { user: signer.address, deadline, nonce });
+    }
+    const deadline = async () => BigInt((await ethers.provider.getBlock("latest"))!.timestamp) + 3600n;
+
+    beforeEach(async function () {
+      await assetRegistry.connect(admin).setExitPolicy(10 * DAY, 2);
+    });
+
+    it("should let only an admin set the policy and cap the window at 30 days", async function () {
+      await expect(assetRegistry.connect(user1).setExitPolicy(DAY, 1)).to.be.reverted;
+      await expect(assetRegistry.connect(admin).setExitPolicy(30 * DAY + 1, 1)).to.be.revertedWith("Window above maximum");
+      await expect(assetRegistry.connect(admin).setExitPolicy(30 * DAY, 5))
+        .to.emit(assetRegistry, "ExitPolicyUpdated").withArgs(30 * DAY, 5);
+    });
+
+    it("should only schedule on request and leave the assets and the account untouched", async function () {
+      const assetId = await giveAssetToUser(user1, "Estate");
+      const tx = await assetRegistry.connect(user1).requestExit();
+      const due = BigInt(await getBlockTimestamp(tx)) + BigInt(10 * DAY);
+      await expect(tx).to.emit(assetRegistry, "ExitScheduled").withArgs(user1.address, due, 0)
+        .and.not.to.emit(assetRegistry, "KeyDestructionRequested");
+      expect((await assetRegistry.pendingExit(user1.address))[0]).to.equal(due);
+      expect((await assetRegistry.users(user1.address)).isActive).to.be.true;
+      expect((await assetRegistry.assets(assetId)).exists).to.be.true;
+    });
+
+    it("should freeze the account except for cancelling", async function () {
+      await giveAssetToUser(user1, "Estate");
+      await assetRegistry.connect(user1).requestExit();
+      await expect(assetRegistry.connect(user1).createAsset("More")).to.be.revertedWith("Exit pending");
+      await expect(assetRegistry.connect(user1).requestExit()).to.be.revertedWith("Exit already pending");
+    });
+
+    it("should refuse to finalize early or for a stranger, and finalize for the user or an admin after the window", async function () {
+      const assetId = await giveAssetToUser(user1, "Estate");
+      await assetRegistry.connect(user1).requestExit();
+      await expect(assetRegistry.connect(admin).finalizeExit(user1.address)).to.be.revertedWith("Exit window has not elapsed");
+      await time.increase(10 * DAY);
+      await expect(assetRegistry.connect(user2).finalizeExit(user1.address)).to.be.revertedWith("Not authorised to finalize");
+      await expect(assetRegistry.connect(admin).finalizeExit(user1.address)).to.emit(assetRegistry, "KeyDestructionRequested");
+      expect((await assetRegistry.users(user1.address)).isActive).to.be.false;
+      expect((await assetRegistry.assets(assetId)).exists).to.be.false;
+      await expect(assetRegistry.connect(admin).finalizeExit(user1.address)).to.be.revertedWith("No exit pending");
+
+      await giveAssetToUser(user2, "Other");
+      await assetRegistry.connect(user2).requestExit();
+      await time.increase(10 * DAY);
+      await expect(assetRegistry.connect(user2).finalizeExit(user2.address)).to.emit(assetRegistry, "UserExitCompleted");
+    });
+
+    it("should let the user cancel, count it, and act again", async function () {
+      const assetId = await giveAssetToUser(user1, "Estate");
+      await assetRegistry.connect(user1).requestExit();
+      await expect(assetRegistry.connect(user1).cancelExit()).to.emit(assetRegistry, "ExitCancelled").withArgs(user1.address, 1);
+      expect(await assetRegistry.exitCancellations(user1.address)).to.equal(1n);
+      expect((await assetRegistry.pendingExit(user1.address))[0]).to.equal(0n);
+      await expect(assetRegistry.connect(user1).cancelExit()).to.be.revertedWith("No exit pending");
+      await assetRegistry.connect(user1).createAsset("More");
+      await time.increase(10 * DAY);
+      await expect(assetRegistry.connect(admin).finalizeExit(user1.address)).to.be.revertedWith("No exit pending");
+      expect((await assetRegistry.assets(assetId)).exists).to.be.true;
+    });
+
+    it("should schedule a signed exit and refuse the old signature after a cancel", async function () {
+      await giveAssetToUser(user1, "Estate");
+      const d = await deadline();
+      const first = await sign(user1, d, 0n);
+      await expect(assetRegistry.connect(admin).exitUser(user1.address, d, first))
+        .to.emit(assetRegistry, "ExitScheduled");
+      await assetRegistry.connect(user1).cancelExit();
+      await expect(assetRegistry.connect(admin).exitUser(user1.address, d, first))
+        .to.be.revertedWith("Invalid exit signature");
+      await expect(assetRegistry.connect(admin).exitUser(user1.address, d, await sign(user1, d, 1n)))
+        .to.emit(assetRegistry, "ExitScheduled");
+    });
+
+    it("should stop scheduling signed exits for the platform once the cancel limit is passed, never self-service", async function () {
+      await giveAssetToUser(user1, "Estate");
+      for (let n = 0n; n < 3n; n++) {
+        const d = await deadline();
+        await assetRegistry.connect(admin).exitUser(user1.address, d, await sign(user1, d, n));
+        await assetRegistry.connect(user1).cancelExit();
+      }
+      const d = await deadline();
+      await expect(assetRegistry.connect(admin).exitUser(user1.address, d, await sign(user1, d, 3n)))
+        .to.be.revertedWith("Free cancellations used up");
+      await expect(assetRegistry.connect(user1).requestExit()).to.emit(assetRegistry, "ExitScheduled");
+    });
+
+    it("should schedule an inactivity exit with the same window and cancel it on any action", async function () {
+      await giveAssetToUser(user1, "Estate");
+      await time.increase(YEAR + 1);
+      const tx = await assetRegistry.connect(admin).exitUser(user1.address, 0, "0x");
+      const due = BigInt(await getBlockTimestamp(tx)) + BigInt(10 * DAY);
+      await expect(tx).to.emit(assetRegistry, "ExitScheduled").withArgs(user1.address, due, 2);
+      expect(await assetRegistry.pendingExit(user1.address)).to.deep.equal([due, true]);
+
+      await expect(assetRegistry.connect(user1).setVisibility(true, true)).to.emit(assetRegistry, "ExitCancelled");
+      expect((await assetRegistry.pendingExit(user1.address))[0]).to.equal(0n);
+      expect(await assetRegistry.exitCancellations(user1.address)).to.equal(0n);
+      expect(await assetRegistry.isProvablyInactive(user1.address)).to.be.false;
+    });
+
+    it("should hide the account from other viewers while an exit is pending and restore it on cancel", async function () {
+      const assetId = await giveAssetToUser(user1, "Estate");
+      await assetRegistry.connect(admin).setExplorerAccessMode(1); // PUBLIC
+      await assetRegistry.connect(user1).setAssetVisibility(assetId, true);
+      expect(await assetRegistry.isAssetPubliclyVisible(assetId)).to.be.true;
+      expect((await assetRegistry.connect(user2).getAssetHistory(assetId)).chain[1].hidden).to.be.false;
+
+      await assetRegistry.connect(user1).requestExit();
+      expect(await assetRegistry.isAssetPubliclyVisible(assetId)).to.be.false;
+      const third = (await assetRegistry.connect(user2).getAssetHistory(assetId)).chain[1];
+      expect(third.hidden).to.be.true;
+      expect(third.to).to.equal(ethers.ZeroAddress);
+      expect((await assetRegistry.connect(user1).getAssetHistory(assetId)).chain[1].to).to.equal(user1.address);
+
+      await assetRegistry.connect(user1).cancelExit();
+      expect(await assetRegistry.isAssetPubliclyVisible(assetId)).to.be.true;
+      expect((await assetRegistry.connect(user2).getAssetHistory(assetId)).chain[1].hidden).to.be.false;
+    });
+
+    it("should restore exactly the visibility the user had before the exit", async function () {
+      const assetId = await giveAssetToUser(user1, "Estate");
+      await assetRegistry.connect(admin).setExplorerAccessMode(1);
+      await assetRegistry.connect(user1).setAssetVisibility(assetId, true);
+      await assetRegistry.connect(user1).setVisibility(true, false);
+
+      await assetRegistry.connect(user1).requestExit();
+      await assetRegistry.connect(user1).cancelExit();
+      expect(await assetRegistry.isAssetPubliclyVisible(assetId)).to.be.true;
+      expect((await assetRegistry.connect(user2).getAssetHistory(assetId)).chain[1].hidden).to.be.true;
+
+      await assetRegistry.connect(user1).setVisibility(false, true);
+      await assetRegistry.connect(user1).requestExit();
+      await assetRegistry.connect(user1).cancelExit();
+      expect(await assetRegistry.isAssetPubliclyVisible(assetId)).to.be.false;
+      expect((await assetRegistry.connect(user2).getAssetHistory(assetId)).chain[1].hidden).to.be.false;
+    });
+
+    it("should restore the visibility when an action cancels an inactivity exit", async function () {
+      const assetId = await giveAssetToUser(user1, "Estate");
+      await assetRegistry.connect(admin).setExplorerAccessMode(1);
+      await assetRegistry.connect(user1).setAssetVisibility(assetId, true);
+      await time.increase(YEAR + 1);
+      await assetRegistry.connect(admin).exitUser(user1.address, 0, "0x");
+      expect(await assetRegistry.isAssetPubliclyVisible(assetId)).to.be.false;
+
+      await assetRegistry.connect(user1).setRecordHidden(assetId, 1, false);
+      expect(await assetRegistry.isAssetPubliclyVisible(assetId)).to.be.true;
+    });
+
+    it("should execute at once when the window is set to zero", async function () {
+      await assetRegistry.connect(admin).setExitPolicy(0, 2);
+      const assetId = await giveAssetToUser(user1, "Estate");
+      await assetRegistry.connect(user1).requestExit();
+      expect((await assetRegistry.assets(assetId)).exists).to.be.false;
+    });
+  });
+
+  describe("Signed exit (exitUser with a signature)", function () {
+    const types = { ExitRequest: [{ name: "user", type: "address" }, { name: "deadline", type: "uint256" }, { name: "nonce", type: "uint256" }] };
+
+    async function domain() {
+      return {
+        name: "PrivacyChain AssetRegistry",
+        version: "1",
+        chainId: (await ethers.provider.getNetwork()).chainId,
+        verifyingContract: await assetRegistry.getAddress(),
+      };
+    }
+
+    async function signExit(signer: SignerWithAddress, user: string, deadline: bigint, nonce = 0n) {
+      return signer.signTypedData(await domain(), types, { user, deadline, nonce });
+    }
+
+    async function future(): Promise<bigint> {
+      const block = await ethers.provider.getBlock("latest");
+      return BigInt(block!.timestamp) + 3600n;
+    }
+
+    it("should exit the user when the admin submits the user's signature, and burn by default", async function () {
+      const assetId = await giveAssetToUser(user1, "Estate");
+      const deadline = await future();
+      const sig = await signExit(user1, user1.address, deadline);
+
+      await expect(assetRegistry.connect(admin).exitUser(user1.address, deadline, sig))
+        .to.emit(assetRegistry, "ExitAuthorized").withArgs(user1.address, admin.address, 1)
+        .and.to.emit(assetRegistry, "KeyDestructionRequested");
+
+      expect((await assetRegistry.users(user1.address)).isActive).to.be.false;
+      expect((await assetRegistry.assets(assetId)).exists).to.be.false;
+    });
+
+    it("should honour the user's own disposition policy", async function () {
+      const assetId = await giveAssetToUser(user1, "Estate");
+      await assetRegistry.connect(user1).setInactivePolicy(0, ethers.ZeroAddress);
+      const deadline = await future();
+      await assetRegistry.connect(admin).exitUser(user1.address, deadline, await signExit(user1, user1.address, deadline));
+      expect(await assetRegistry.assetToOwner(assetId)).to.equal(system.address);
+    });
+
+    it("should reject a signature made by someone else", async function () {
+      await giveAssetToUser(user1, "X");
+      const deadline = await future();
+      const forged = await signExit(user2, user1.address, deadline);
+      await expect(assetRegistry.connect(admin).exitUser(user1.address, deadline, forged))
+        .to.be.revertedWith("Invalid exit signature");
+    });
+
+    it("should reject a signature over a different deadline", async function () {
+      await giveAssetToUser(user1, "X");
+      const deadline = await future();
+      const sig = await signExit(user1, user1.address, deadline);
+      await expect(assetRegistry.connect(admin).exitUser(user1.address, deadline + 1n, sig))
+        .to.be.revertedWith("Invalid exit signature");
+    });
+
+    it("should reject a malformed signature", async function () {
+      await giveAssetToUser(user1, "X");
+      const deadline = await future();
+      await expect(assetRegistry.connect(admin).exitUser(user1.address, deadline, "0x1234"))
+        .to.be.revertedWith("Invalid exit signature");
+    });
+
+    it("should reject an expired request", async function () {
+      await giveAssetToUser(user1, "X");
+      const block = await ethers.provider.getBlock("latest");
+      const deadline = BigInt(block!.timestamp) - 1n;
+      const sig = await signExit(user1, user1.address, deadline);
+      await expect(assetRegistry.connect(admin).exitUser(user1.address, deadline, sig))
+        .to.be.revertedWith("Exit request expired");
+    });
+
+    it("should not let anyone but an admin submit it", async function () {
+      await giveAssetToUser(user1, "X");
+      const deadline = await future();
+      const sig = await signExit(user1, user1.address, deadline);
+      await expect(assetRegistry.connect(user2).exitUser(user1.address, deadline, sig))
+        .to.be.revertedWithCustomError(assetRegistry, "AccessControlUnauthorizedAccount");
+    });
+
+    it("should not be replayable once the user has exited", async function () {
+      await giveAssetToUser(user1, "X");
+      const deadline = await future();
+      const sig = await signExit(user1, user1.address, deadline);
+      await assetRegistry.connect(admin).exitUser(user1.address, deadline, sig);
+      await expect(assetRegistry.connect(admin).exitUser(user1.address, deadline, sig))
+        .to.be.revertedWith("User is not active");
+    });
+
+    it("should not exit the system address", async function () {
+      const deadline = await future();
+      const sig = await signExit(system, system.address, deadline);
+      await expect(assetRegistry.connect(admin).exitUser(system.address, deadline, sig))
+        .to.be.revertedWith("System address cannot exit");
+    });
+
+    describe("contract wallets (ERC-1271)", function () {
+      async function registeredWallet() {
+        const Wallet = await ethers.getContractFactory("MockERC1271Wallet");
+        const wallet: any = await Wallet.deploy(user2.address);
+        const addr = await wallet.getAddress();
+        await wallet.register(await assetRegistry.getAddress());
+        await assetRegistry.connect(admin).approveUser(addr);
+        return addr;
+      }
+
+      it("should accept a signature that the wallet's owner made for the wallet", async function () {
+        const addr = await registeredWallet();
+        const deadline = await future();
+        const sig = await signExit(user2, addr, deadline);
+        await expect(assetRegistry.connect(admin).exitUser(addr, deadline, sig))
+          .to.emit(assetRegistry, "ExitAuthorized").withArgs(addr, admin.address, 1);
+        expect((await assetRegistry.users(addr)).isActive).to.be.false;
+      });
+
+      it("should reject a signature from someone who does not own the wallet", async function () {
+        const addr = await registeredWallet();
+        const deadline = await future();
+        const sig = await signExit(user3, addr, deadline);
+        await expect(assetRegistry.connect(admin).exitUser(addr, deadline, sig))
+          .to.be.revertedWith("Invalid exit signature");
+      });
+
+      it("should reject a wallet's owner signing for a different account", async function () {
+        const addr = await registeredWallet();
+        await giveAssetToUser(user1, "X");
+        const deadline = await future();
+        const sig = await signExit(user2, user1.address, deadline);
+        await expect(assetRegistry.connect(admin).exitUser(addr, deadline, sig))
+          .to.be.revertedWith("Invalid exit signature");
+      });
+    });
+  });
+
+  describe("Hiding ownership-history records", function () {
+    let assetId: bigint;
+    const NONE = ethers.MaxUint256;
+
+    beforeEach(async function () {
+      assetId = await giveAssetToUser(user1, "Estate");
+      await giveAssetToUser(user2, "Other"); // registers user2
+      await assetRegistry.connect(user1).transferAsset(assetId, user2.address); // record index 2: user1 -> user2
+    });
+
+    async function chainAs(signer: SignerWithAddress) {
+      return (await assetRegistry.connect(signer).getAssetHistory(assetId)).chain;
+    }
+
+    it("should show every record to everyone by default", async function () {
+      const chain = await chainAs(user3);
+      expect(chain.length).to.equal(3);
+      expect(chain[2].hidden).to.be.false;
+      expect(chain[2].from).to.equal(user1.address);
+      expect(chain[2].to).to.equal(user2.address);
+    });
+
+    it("should blank a hidden record for a stranger but keep the chain visible", async function () {
+      await assetRegistry.connect(user1).setRecordHidden(assetId, 2, true);
+      const chain = await chainAs(user3);
+      expect(chain.length).to.equal(3);
+      expect(chain[2].hidden).to.be.true;
+      expect(chain[2].from).to.equal(ethers.ZeroAddress);
+      expect(chain[2].to).to.equal(ethers.ZeroAddress);
+      expect(chain[2].transactionId).to.equal(NONE);
+      expect(chain[1].hidden).to.be.false;
+    });
+
+    it("should still show a hidden record's data to both parties and to the admin, flagged as hidden", async function () {
+      await assetRegistry.connect(user1).setRecordHidden(assetId, 2, true);
+      for (const viewer of [user1, user2, admin]) {
+        const rec = (await chainAs(viewer))[2];
+        expect(rec.hidden).to.be.true;
+        expect(rec.from).to.equal(user1.address);
+        expect(rec.to).to.equal(user2.address);
+      }
+    });
+
+    it("should say which party asked for the hide", async function () {
+      await assetRegistry.connect(user1).setRecordHidden(assetId, 2, true);
+      expect(await assetRegistry.recordHiddenBy(assetId, 2, user1.address)).to.be.true;
+      expect(await assetRegistry.recordHiddenBy(assetId, 2, user2.address)).to.be.false;
+    });
+
+    it("should return to each viewer the records that viewer is entitled to along a chain from A to D", async function () {
+      const [A, B, C] = [user1, user2, user3];
+      const D = (await ethers.getSigners())[6] as SignerWithAddress;
+      await giveAssetToUser(C, "C registers");
+      await giveAssetToUser(D, "D registers");
+      await assetRegistry.connect(B).transferAsset(assetId, C.address); // record 3: B -> C
+      await assetRegistry.connect(C).transferAsset(assetId, D.address); // record 4: C -> D
+      const shown = async (viewer: SignerWithAddress) =>
+        (await chainAs(viewer)).slice(1).map((r) => !r.hidden || r.to !== ethers.ZeroAddress);
+
+      expect(await shown(D)).to.deep.equal([true, true, true, true]);
+
+      await assetRegistry.connect(B).setVisibility(true, false);
+      expect(await shown(A)).to.deep.equal([true, true, false, true]);
+      expect(await shown(B)).to.deep.equal([true, true, true, true]);
+      expect(await shown(C)).to.deep.equal([true, false, true, true]);
+      expect(await shown(D)).to.deep.equal([true, false, false, true]);
+      expect(await shown(admin)).to.deep.equal([true, true, true, true]);
+
+      await assetRegistry.connect(C).setVisibility(true, false);
+      expect(await shown(A)).to.deep.equal([true, true, false, false]);
+      expect(await shown(B)).to.deep.equal([true, true, true, false]);
+      expect(await shown(C)).to.deep.equal([true, false, true, true]);
+      expect(await shown(D)).to.deep.equal([true, false, false, true]);
+    });
+
+    it("should keep the unique-owner count unchanged while hiding", async function () {
+      const before = (await assetRegistry.connect(user3).getAssetHistory(assetId)).uniqueOwnerCount;
+      await assetRegistry.connect(user1).setRecordHidden(assetId, 2, true);
+      const after = (await assetRegistry.connect(user3).getAssetHistory(assetId)).uniqueOwnerCount;
+      expect(after).to.equal(before);
+    });
+
+    it("should stay hidden until every party that hid it shows it again", async function () {
+      await assetRegistry.connect(user1).setRecordHidden(assetId, 2, true);
+      await assetRegistry.connect(user2).setRecordHidden(assetId, 2, true);
+      await assetRegistry.connect(user1).setRecordHidden(assetId, 2, false);
+      expect((await chainAs(user3))[2].hidden).to.be.true;
+      await assetRegistry.connect(user2).setRecordHidden(assetId, 2, false);
+      expect((await chainAs(user3))[2].hidden).to.be.false;
+    });
+
+    it("should let only a party to the record hide it", async function () {
+      await expect(assetRegistry.connect(user3).setRecordHidden(assetId, 2, true))
+        .to.be.revertedWith("Not a party to this record");
+    });
+
+    it("should emit an event naming the party", async function () {
+      await expect(assetRegistry.connect(user2).setRecordHidden(assetId, 2, true))
+        .to.emit(assetRegistry, "RecordVisibilityUpdated").withArgs(assetId, 2, user2.address, true);
+    });
+
+    it("should blank every record of a user who turns transactionsPublic off", async function () {
+      await assetRegistry.connect(user2).setVisibility(true, false);
+      const chain = await chainAs(user3);
+      expect(chain[0].hidden).to.be.false; // creation by the system, user2 not involved
+      expect(chain[1].hidden).to.be.false; // system -> user1
+      expect(chain[2].hidden).to.be.true;  // user1 -> user2
+      expect(chain[2].from).to.equal(ethers.ZeroAddress);
+      const own = (await chainAs(user2))[2];
+      expect(own.hidden).to.be.true;
+      expect(own.from).to.equal(user1.address);
+    });
+
+    it("should return no transaction ids to a stranger when transactionsPublic is off", async function () {
+      expect((await assetRegistry.connect(user3).getUserTransactions(user2.address)).length).to.be.greaterThan(0);
+      await assetRegistry.connect(user2).setVisibility(true, false);
+      expect((await assetRegistry.connect(user3).getUserTransactions(user2.address)).length).to.equal(0);
+      expect((await assetRegistry.connect(user2).getUserTransactions(user2.address)).length).to.be.greaterThan(0);
+      expect((await assetRegistry.connect(admin).getUserTransactions(user2.address)).length).to.be.greaterThan(0);
     });
   });
 
@@ -409,9 +901,10 @@ describe("AssetRegistry", function () {
 
   describe("Erasure Proof", function () {
     const proofHash = ethers.id("zkp-destruction-proof-001");
-    // Deliberately NOT "now" — distinct from block.timestamp (the moment
-    // recordErasureProof is mined) so a test that conflated the two values
-    // would fail instead of passing by coincidence.
+    // Deliberately NOT "now": proofTimestamp must be the exact value the
+    // caller hashed into proofHash, not block.timestamp at mine time. Using
+    // a value far from the current block timestamp would expose any
+    // accidental substitution of block.timestamp for the caller-supplied one.
     const proofTimestamp = 1_700_000_000n;
 
     beforeEach(async function () {
@@ -553,7 +1046,7 @@ describe("AssetRegistry", function () {
 
     it("should prevent admin from exiting system address", async function () {
       await expect(
-        assetRegistry.connect(admin).adminProcessExit(system.address)
+        assetRegistry.connect(admin).exitUser(system.address, 0, "0x")
       ).to.be.revertedWith("System address cannot exit");
     });
 
@@ -945,11 +1438,216 @@ describe("AssetRegistry", function () {
     });
   });
 
+  describe("Upgrade gate", function () {
+    const DELAY = 2 * 24 * 3600;
+    const MAINTENANCE = 0;
+    const BUSINESS = 1;
+    let gate: any;
+
+    async function newImplementation(): Promise<string> {
+      const Impl = await ethers.getContractFactory("AssetRegistry");
+      const impl = await Impl.deploy();
+      await impl.waitForDeployment();
+      return impl.getAddress();
+    }
+
+    beforeEach(async function () {
+      const Gate = await ethers.getContractFactory("UpgradeGate");
+      const initialImpl = await upgrades.erc1967.getImplementationAddress(await assetRegistry.getAddress());
+      gate = await Gate.deploy(await assetRegistry.getAddress(), DELAY, initialImpl);
+      await gate.waitForDeployment();
+      await assetRegistry.connect(owner).setUpgradeGate(await gate.getAddress());
+    });
+
+    it("should refuse a direct upgrade once the gate is set, even from an admin", async function () {
+      const impl = await newImplementation();
+      await expect(assetRegistry.connect(owner).upgradeToAndCall(impl, "0x"))
+        .to.be.revertedWith("Upgrade must go through the gate");
+      await expect(assetRegistry.connect(admin).upgradeToAndCall(impl, "0x"))
+        .to.be.revertedWith("Upgrade must go through the gate");
+    });
+
+    it("should allow the gate to be set only once", async function () {
+      await expect(assetRegistry.connect(owner).setUpgradeGate(await gate.getAddress()))
+        .to.be.revertedWith("Upgrade gate already set");
+    });
+
+    it("should only let the default admin set the gate", async function () {
+      await expect(assetRegistry.connect(user1).setUpgradeGate(await gate.getAddress()))
+        .to.be.revertedWithCustomError(assetRegistry, "AccessControlUnauthorizedAccount");
+    });
+
+    it("should only let an admin announce, cancel or execute", async function () {
+      const impl = await newImplementation();
+      await expect(gate.connect(user1).propose(impl, "0x", MAINTENANCE)).to.be.revertedWith("Not an admin");
+      await gate.connect(admin).propose(impl, "0x", MAINTENANCE);
+      await expect(gate.connect(user1).cancel(1)).to.be.revertedWith("Not an admin");
+      await expect(gate.connect(user1).execute(1, "0x")).to.be.revertedWith("Not an admin");
+    });
+
+    it("should announce publicly and refuse to execute before the delay", async function () {
+      const impl = await newImplementation();
+      await expect(gate.connect(admin).propose(impl, "0x", BUSINESS))
+        .to.emit(gate, "UpgradeAnnounced");
+      await expect(gate.connect(admin).execute(1, "0x")).to.be.revertedWith("Delay has not elapsed");
+      await time.increase(DELAY - 10);
+      await expect(gate.connect(admin).execute(1, "0x")).to.be.revertedWith("Delay has not elapsed");
+    });
+
+    it("should upgrade after the delay and keep the registry state", async function () {
+      await assetRegistry.connect(user1).registerUser();
+      const impl = await newImplementation();
+      await gate.connect(admin).propose(impl, "0x", MAINTENANCE);
+      await time.increase(DELAY + 1);
+      await expect(gate.connect(admin).execute(1, "0x")).to.emit(gate, "UpgradeExecuted");
+      const slot = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc";
+      expect(ethers.getAddress("0x" + (await ethers.provider.getStorage(await assetRegistry.getAddress(), slot)).slice(26))).to.equal(impl);
+      expect((await assetRegistry.users(user1.address)).isRegistered).to.equal(true);
+    });
+
+    it("should refuse calldata that differs from the announcement", async function () {
+      const impl = await newImplementation();
+      await gate.connect(admin).propose(impl, "0x", MAINTENANCE);
+      await time.increase(DELAY + 1);
+      await expect(gate.connect(admin).execute(1, "0x1234"))
+        .to.be.revertedWith("Calldata differs from the announcement");
+    });
+
+    it("should refuse a cancelled or an already executed proposal", async function () {
+      const impl = await newImplementation();
+      await gate.connect(admin).propose(impl, "0x", MAINTENANCE);
+      await gate.connect(admin).cancel(1);
+      await time.increase(DELAY + 1);
+      await expect(gate.connect(admin).execute(1, "0x")).to.be.revertedWith("Not pending");
+      await gate.connect(admin).propose(impl, "0x", MAINTENANCE);
+      await time.increase(DELAY + 1);
+      await gate.connect(admin).execute(2, "0x");
+      await expect(gate.connect(admin).execute(2, "0x")).to.be.revertedWith("Not pending");
+    });
+
+    it("should keep every user current across a maintenance upgrade", async function () {
+      const impl = await newImplementation();
+      await gate.connect(admin).propose(impl, "0x", MAINTENANCE);
+      await time.increase(DELAY + 1);
+      await gate.connect(admin).execute(1, "0x");
+      expect(await gate.upgradeEpoch()).to.equal(0);
+      expect(await gate.isCurrent(user1.address)).to.equal(true);
+    });
+
+    it("should mark every existing user not current after a business upgrade until they approve", async function () {
+      await assetRegistry.connect(user1).registerUser();
+      await assetRegistry.connect(user2).registerUser();
+      const impl = await newImplementation();
+      await gate.connect(admin).propose(impl, "0x", BUSINESS);
+      await time.increase(DELAY + 1);
+      await gate.connect(admin).execute(1, "0x");
+      expect(await gate.upgradeEpoch()).to.equal(1);
+      expect(await gate.isCurrent(user1.address)).to.equal(false);
+      expect(await gate.isCurrent(user2.address)).to.equal(false);
+      await expect(gate.connect(user1).approve()).to.emit(gate, "UpgradeApproved").withArgs(user1.address, 1);
+      expect(await gate.isCurrent(user1.address)).to.equal(true);
+      expect(await gate.isCurrent(user2.address)).to.equal(false);
+    });
+
+    it("should treat a user who registers after a business upgrade as current without approving", async function () {
+      await assetRegistry.connect(user1).registerUser();
+      await gate.connect(admin).propose(await newImplementation(), "0x", BUSINESS);
+      await time.increase(DELAY + 1);
+      await gate.connect(admin).execute(1, "0x");
+      await assetRegistry.connect(user2).registerUser();
+      expect(await gate.isCurrent(user1.address)).to.equal(false);
+      expect(await gate.isCurrent(user2.address)).to.equal(true);
+    });
+
+    it("should only accept registration notices from the registry", async function () {
+      await expect(gate.connect(user1).noteRegistration(user1.address)).to.be.revertedWith("Only the registry");
+    });
+
+    it("should record the implementation it installed, so a bypassing upgrade is detectable", async function () {
+      const slot = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc";
+      const proxySlot = async () => ethers.getAddress("0x" + (await ethers.provider.getStorage(await assetRegistry.getAddress(), slot)).slice(26));
+      expect(await gate.implementation()).to.equal(await proxySlot());
+      const impl = await newImplementation();
+      await gate.connect(admin).propose(impl, "0x", MAINTENANCE);
+      await time.increase(DELAY + 1);
+      await gate.connect(admin).execute(1, "0x");
+      expect(await gate.implementation()).to.equal(impl);
+      expect(await proxySlot()).to.equal(impl);
+    });
+
+    it("should need a fresh approval after each business upgrade", async function () {
+      await assetRegistry.connect(user1).registerUser();
+      for (const id of [1, 2]) {
+        await gate.connect(admin).propose(await newImplementation(), "0x", BUSINESS);
+        await time.increase(DELAY + 1);
+        await gate.connect(admin).execute(id, "0x");
+        expect(await gate.isCurrent(user1.address)).to.equal(false);
+        await gate.connect(user1).approve();
+        expect(await gate.isCurrent(user1.address)).to.equal(true);
+      }
+      expect(await gate.upgradeEpoch()).to.equal(2);
+    });
+
+    it("should keep answering from the gate whatever the new implementation does", async function () {
+      await assetRegistry.connect(user1).registerUser();
+      await gate.connect(admin).propose(await newImplementation(), "0x", BUSINESS);
+      await time.increase(DELAY + 1);
+      await gate.connect(admin).execute(1, "0x");
+      expect(await gate.isCurrent(user1.address)).to.equal(false);
+      expect(await gate.registry()).to.equal(await assetRegistry.getAddress());
+    });
+  });
+
+  describe("RegistryViews", function () {
+    let views: any;
+
+    beforeEach(async function () {
+      const Views = await ethers.getContractFactory("RegistryViews");
+      views = await Views.deploy(await assetRegistry.getAddress());
+    });
+
+    it("should list every existing asset for an admin and skip burned ones", async function () {
+      const a = await giveAssetToUser(user1, "Estate");
+      const b = await giveAssetToUser(user2, "Vault");
+      await assetRegistry.connect(user1).requestExit();
+      const all = await views.connect(admin).getAllAssets();
+      expect(all.map((x: any) => x.name)).to.deep.equal(["Vault"]);
+      expect(all[0].id).to.equal(b);
+      expect(a).to.not.equal(b);
+    });
+
+    it("should group the current assets under each registered user", async function () {
+      await giveAssetToUser(user1, "Estate");
+      await giveAssetToUser(user1, "Garage");
+      await giveAssetToUser(user2, "Vault");
+      const rows = await views.connect(admin).getAllUsersWithAssets();
+      const byUser = Object.fromEntries(rows.map((r: any) => [r.user, r.assets.map((x: any) => x.name)]));
+      expect(byUser[user1.address]).to.have.members(["Estate", "Garage"]);
+      expect(byUser[user2.address]).to.deep.equal(["Vault"]);
+    });
+
+    it("should follow a transfer", async function () {
+      const id = await giveAssetToUser(user1, "Estate");
+      await assetRegistry.connect(user2).registerUser();
+      await assetRegistry.connect(admin).approveUser(user2.address);
+      await assetRegistry.connect(user1).transferAsset(id, user2.address);
+      const rows = await views.connect(admin).getAllUsersWithAssets();
+      const byUser = Object.fromEntries(rows.map((r: any) => [r.user, r.assets.map((x: any) => x.name)]));
+      expect(byUser[user1.address]).to.deep.equal([]);
+      expect(byUser[user2.address]).to.deep.equal(["Estate"]);
+    });
+
+    it("should refuse anyone who is not an admin", async function () {
+      await expect(views.connect(user1).getAllAssets()).to.be.revertedWith("Not an admin");
+      await expect(views.connect(user1).getAllUsersWithAssets()).to.be.revertedWith("Not an admin");
+    });
+  });
+
   // ---------------------------------------------------------------------------
   // Helpers
   // ---------------------------------------------------------------------------
 
-  async function getBlockTimestamp(txPromise: Promise<any>): Promise<bigint> {
+  async function getBlockTimestamp(txPromise: any): Promise<bigint> {
     const tx = await txPromise;
     const receipt = await tx.wait();
     const block = await ethers.provider.getBlock(receipt!.blockNumber);

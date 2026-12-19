@@ -34,7 +34,10 @@ function fileToBase64(file: File): Promise<string> {
 
 // Shared by the admin and self-service "create asset" pages: mints the asset
 // on L1, then — once L2 signals the per-transaction key is ready — encrypts
-// and stores the description/category/image on L3.
+// and stores the description/category/image on L3 (see FRONTEND_L2_L3.md).
+// Matches the 14 MB base64 body limit on the L2 and L3 image routes.
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+
 export function CreateAssetForm() {
   const [isPending, setIsPending] = useState(false);
   const [assetName, setAssetName] = useState("");
@@ -231,6 +234,11 @@ export function CreateAssetForm() {
             className="hidden"
             onChange={(e) => {
               const file = e.target.files?.[0] ?? null;
+              if (file && file.size > MAX_IMAGE_BYTES) {
+                toast.error("Image is larger than 10 MB. Choose a smaller one.");
+                e.target.value = "";
+                return;
+              }
               setImageFile(file);
               setImagePreviewUrl(prev => {
                 if (prev) URL.revokeObjectURL(prev);

@@ -7,9 +7,8 @@ import * as path from "path";
  *
  * Drives the full 9-step flow across all three layers without a Frontend,
  * routing every L3 call through L2's real signed-session gateway exactly
- * as the Frontend does — L3 rejects any direct (non-L2) caller by design,
- * so this script authenticates as Dave (a SIWE-lite nonce + signature)
- * before touching /l3/*.
+ * as the Frontend does — L3 rejects direct callers, so this script authenticates
+ * as Dave (a SIWE-lite nonce + signature) before touching /l3/*.
  *   Steps 1–3  → L1 on-chain operations (register, approve, create asset)
  *   Steps 4–5  → L2 gateway → L3 encrypted storage (USER_PII + ASSET_METADATA)
  *   Step  6    → L2 gateway → L3 retrieve (before erasure — expect 200)
@@ -105,9 +104,9 @@ async function waitForProofOnChain(
   throw new Error(`Timeout: erasure proof was not recorded on L1 for ${userAddress} within ${timeoutMs}ms`);
 }
 
-// L2 is the only path to L3: every /l3/* call needs a signed SIWE-lite
-// session, obtained by signing the exact nonce message L2 issues. Never
-// construct the message locally — always sign what L2 sent.
+// L2 is the only path to L3: every /l3/* call needs a
+// signed SIWE-lite session, obtained by signing the exact nonce message L2
+// issues. Never construct the message locally — always sign what L2 sent.
 async function authHeader(wallet: { address: string; signMessage: (m: string) => Promise<string> }): Promise<string> {
   const nonceRes = await fetch(`${L2}/auth/nonce?address=${wallet.address}`);
   const { message } = (await nonceRes.json()) as { message: string };

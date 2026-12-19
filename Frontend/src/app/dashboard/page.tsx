@@ -27,6 +27,11 @@ interface AssetHistoryEvent {
   timestamp: number;
   txHash: string;
   keyDestroyed: boolean;
+  index: number;
+  // Hidden from third parties (the viewer still sees the data if they are a party).
+  hidden: boolean;
+  // The connected user is a party to this record and has asked for it to be hidden.
+  hiddenByMe: boolean;
 }
 
 // A financial assertion (valuation or sale-price proposal) as returned by
@@ -69,6 +74,7 @@ export default function MyAssetsPage() {
   const [assetHistory, setAssetHistory] = useState<AssetHistoryEvent[]>([]);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
   const [historyLimit, setHistoryLimit] = useState(10);
+  const [historyRefresh, setHistoryRefresh] = useState(0);
   const [historySortOrder, setHistorySortOrder] = useState<"desc" | "asc">("desc");
   const [uniqueOwnersCount, setUniqueOwnersCount] = useState(1);
   const [daysOnPlatform, setDaysOnPlatform] = useState<string>("0");
@@ -284,12 +290,13 @@ export default function MyAssetsPage() {
           abi: ASSET_REGISTRY_ABI,
           functionName: 'getAssetHistory',
           args: [cleanId],
+          account: address,
         }) as any;
 
         setUniqueOwnersCount(Number(historyData.uniqueOwnerCount));
 
         const chainRecords = historyData.chain || [];
-        const formattedTimeline = chainRecords.map((record: any) => {
+        const formattedTimeline = await Promise.all(chainRecords.map(async (record: any, recordIndex: number) => {
           const formattedDate = new Date(Number(record.timestamp) * 1000).toLocaleDateString("fr-FR", {
             day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit"
           });
@@ -303,6 +310,8 @@ export default function MyAssetsPage() {
             displayType += " (Data Erased)";
           }
 
+          const isParty = !!address && [record.from, record.to].some((a: string) => a.toLowerCase() === address.toLowerCase());
+
           return {
             type: displayType,
             from: record.from,
@@ -310,9 +319,19 @@ export default function MyAssetsPage() {
             date: formattedDate,
             timestamp: Number(record.timestamp),
             txHash: record.transactionId.toString(),
-            keyDestroyed: record.keyDestroyed
+            keyDestroyed: record.keyDestroyed,
+            index: recordIndex,
+            hidden: !!record.hidden,
+            hiddenByMe: isParty
+              ? await publicClient.readContract({
+                  address: ASSET_REGISTRY_ADDRESS,
+                  abi: ASSET_REGISTRY_ABI,
+                  functionName: 'recordHiddenBy',
+                  args: [cleanId, BigInt(recordIndex), address as `0x${string}`],
+                }) as boolean
+              : false,
           };
-        });
+        }));
 
         setAssetHistory(formattedTimeline);
 
@@ -343,7 +362,26 @@ export default function MyAssetsPage() {
     };
 
     fetchAssetTimeline();
-  }, [selectedAsset?.rawId, publicClient]);
+  }, [selectedAsset?.rawId, publicClient, address, historyRefresh]);
+
+  // Hides or shows one ownership-history record. A display control only: the
+  // chain's event logs stay readable, so no sensitive data is ever put in them.
+  const handleToggleRecordHidden = async (evt: AssetHistoryEvent) => {
+    if (!selectedAsset) return;
+    const toastId = toast.loading(evt.hiddenByMe ? "Showing record..." : "Hiding record...");
+    try {
+      await writeContractAsync({
+        address: ASSET_REGISTRY_ADDRESS,
+        abi: ASSET_REGISTRY_ABI,
+        functionName: 'setRecordHidden',
+        args: [selectedAsset.rawId, BigInt(evt.index), !evt.hiddenByMe],
+      });
+      toast.success(evt.hiddenByMe ? "Record is visible again." : "Record hidden from other users.", { id: toastId });
+      setHistoryRefresh(n => n + 1);
+    } catch (error: any) {
+      toast.error(error.shortMessage || "Could not update the record.", { id: toastId });
+    }
+  };
 
   const sortedHistory = [...assetHistory].sort((a, b) => {
     return historySortOrder === "desc" ? b.timestamp - a.timestamp : a.timestamp - b.timestamp;
@@ -1102,14 +1140,30 @@ export default function MyAssetsPage() {
                         <p className="font-bold text-black flex items-center gap-1">
                           <span className={`w-1.5 h-1.5 rounded-full ${evt.keyDestroyed ? 'bg-red-500' : 'bg-blue-500'}`} /> {evt.type}
                         </p>
-                        <p className="text-[10px] text-gray-400 mt-0.5">From: {evt.from.slice(0, 6)}...{evt.from.slice(-4)}</p>
-                        <p className="text-[10px] text-gray-400">To: {evt.to.slice(0, 6)}...{evt.to.slice(-4)}</p>
+                        {evt.hidden && evt.from === ZERO_ADDRESS && evt.to === ZERO_ADDRESS ? (
+                          <p className="text-[10px] text-gray-400 mt-0.5 italic">Hidden by a participant</p>
+                        ) : (
+                          <>
+                            <p className="text-[10px] text-gray-400 mt-0.5">From: {evt.from.slice(0, 6)}...{evt.from.slice(-4)}</p>
+                            <p className="text-[10px] text-gray-400">To: {evt.to.slice(0, 6)}...{evt.to.slice(-4)}</p>
+                          </>
+                        )}
                       </div>
                       <div className="text-right">
                         <span className="text-[10px] font-mono text-gray-400 block">{evt.date}</span>
-                        <span className="text-[10px] text-gray-500 mt-1 inline-block font-mono">
-                          TxID: {evt.txHash}
-                        </span>
+                        {!(evt.hidden && evt.from === ZERO_ADDRESS) && (
+                          <span className="text-[10px] text-gray-500 mt-1 inline-block font-mono">
+                            TxID: {evt.txHash}
+                          </span>
+                        )}
+                        {(evt.from.toLowerCase() === address?.toLowerCase() || evt.to.toLowerCase() === address?.toLowerCase()) && (
+                          <button
+                            onClick={() => handleToggleRecordHidden(evt)}
+                            className="block ml-auto mt-1 text-[10px] font-bold text-blue-600 hover:underline"
+                          >
+                            {evt.hiddenByMe ? "Show to others" : "Hide from others"}
+                          </button>
+                        )}
                       </div>
                     </div>
                   ))}

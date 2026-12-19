@@ -3,7 +3,7 @@ import { Card } from "@/components/card";
 import { useState, useEffect } from "react";
 import { toast } from "sonner";
 import { isAddress } from "viem";
-import { useReadContract, useWriteContract, useAccount, useSignMessage } from "wagmi";
+import { useReadContract, useWriteContract, useAccount, useSignMessage, useSignTypedData, useChainId } from "wagmi";
 import { ASSET_REGISTRY_ADDRESS, ASSET_REGISTRY_ABI, L2_SERVER_URL } from "@/contracts";
 import { getAuthHeader } from "@/lib/l2Auth";
 
@@ -11,12 +11,14 @@ export default function SettingsPage() {
   const { address } = useAccount();
   const { writeContractAsync } = useWriteContract();
   const { signMessageAsync } = useSignMessage();
+  const { signTypedDataAsync } = useSignTypedData();
+  const chainId = useChainId();
   
   const [confirmAddress, setConfirmAddress] = useState("");
   
   const [assetsPublic, setAssetsPublic] = useState(false);
   const [transactionsPublic, setTransactionsPublic] = useState(false);
-  const [inactivePolicy, setInactivePolicy] = useState(0); 
+  const [inactivePolicy, setInactivePolicy] = useState(2);
   const [beneficiary, setBeneficiary] = useState("");
 
   const { data: userConfig, refetch: refetchConfig } = useReadContract({
@@ -37,9 +39,26 @@ export default function SettingsPage() {
     abi: ASSET_REGISTRY_ABI,
     functionName: 'getExitStatus',
     args: address ? [address] : undefined,
-    query: { enabled: !!address }
+    query: { enabled: !!address, refetchInterval: 3000 }
   });
   const hasExited = exitStatusData ? (exitStatusData as [boolean, bigint, boolean])[1] > 0n : false;
+
+  // An exit waits out its window before it runs, and can be cancelled until then.
+  const { data: pendingData, refetch: refetchPending } = useReadContract({
+    address: ASSET_REGISTRY_ADDRESS,
+    abi: ASSET_REGISTRY_ABI,
+    functionName: 'pendingExit',
+    args: address ? [address] : undefined,
+    query: { enabled: !!address, refetchInterval: 3000 }
+  });
+  const pendingDue = pendingData ? (pendingData as [bigint, boolean])[0] : 0n;
+  const { data: cancellationsData, refetch: refetchCancellations } = useReadContract({
+    address: ASSET_REGISTRY_ADDRESS,
+    abi: ASSET_REGISTRY_ABI,
+    functionName: 'exitCancellations',
+    args: address ? [address] : undefined,
+    query: { enabled: !!address }
+  });
 
   const [myPii, setMyPii] = useState<{ realName: string; email: string; address?: string } | null>(null);
   const [piiStatus, setPiiStatus] = useState<'loading' | 'found' | 'erased' | 'not_stored' | 'auth_declined'>('loading');
@@ -51,6 +70,7 @@ export default function SettingsPage() {
     abi: ASSET_REGISTRY_ABI,
     functionName: 'getUserTransactions',
     args: address ? [address] : undefined,
+    account: address,
     query: { enabled: !!address }
   });
 
@@ -106,7 +126,7 @@ export default function SettingsPage() {
     return {
       assetsPublic: (config?.assetsPublic ?? config?.[0] ?? false) as boolean,
       transactionsPublic: (config?.transactionsPublic ?? config?.[1] ?? false) as boolean,
-      inactivePolicy: Number(config?.inactivePolicy ?? config?.[2] ?? 0),
+      inactivePolicy: Number(config?.inactivePolicy ?? config?.[2] ?? 2),
       beneficiary: (config?.inactiveBeneficiary ?? config?.[3] ?? "0x0000000000000000000000000000000000000000") as string,
     };
   };
@@ -192,20 +212,51 @@ export default function SettingsPage() {
       return;
     }
 
-    const toastId = toast.loading('Initiating On-chain Exit Protocol...');
+    const toastId = toast.loading('Waiting for your signature...');
+    try {
+      // Signing is free: no transaction leaves the wallet. The platform
+      // submits the signed request on-chain and pays the network fee.
+      const deadline = BigInt(Math.floor(Date.now() / 1000) + 3600);
+      const signature = await signTypedDataAsync({
+        domain: { name: 'PrivacyChain AssetRegistry', version: '1', chainId, verifyingContract: ASSET_REGISTRY_ADDRESS },
+        types: { ExitRequest: [{ name: 'user', type: 'address' }, { name: 'deadline', type: 'uint256' }, { name: 'nonce', type: 'uint256' }] },
+        primaryType: 'ExitRequest',
+        message: { user: address as `0x${string}`, deadline, nonce: ((await refetchCancellations()).data as bigint | undefined) ?? 0n },
+      });
+      toast.loading('Submitting your signed request...', { id: toastId });
+      const res = await fetch(`${L2_SERVER_URL}/exit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user: address, deadline: deadline.toString(), signature }),
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error ?? `Exit request failed (${res.status})`);
+      }
+      toast.success('Exit requested. It runs when the cancellation window ends, then your keys are destroyed and the erasure proof anchored automatically.', { id: toastId });
+      setConfirmAddress("");
+      setTimeout(() => {
+        refetchPending();
+        refetchExitStatus();
+      }, 2000);
+    } catch (error: any) {
+      toast.error(error.shortMessage || error.message || 'Exit request aborted.', { id: toastId });
+    }
+  };
+
+  const handleCancelExit = async () => {
+    const toastId = toast.loading('Cancelling your exit...');
     try {
       await writeContractAsync({
         address: ASSET_REGISTRY_ADDRESS,
         abi: ASSET_REGISTRY_ABI,
-        functionName: 'requestExit',
+        functionName: 'cancelExit',
       });
-      toast.success('Exit requested. Your cryptographic keys are being destroyed and the erasure proof anchored automatically.', { id: toastId });
-      setConfirmAddress("");
-      setTimeout(() => {
-        refetchExitStatus();
-      }, 2000);
+      toast.success('Exit cancelled. Your account is active again.', { id: toastId });
+      refetchPending();
+      refetchCancellations();
     } catch (error: any) {
-      toast.error(error.shortMessage || 'Exit protocol transaction aborted.', { id: toastId });
+      toast.error(error.shortMessage || error.message || 'Cancel failed.', { id: toastId });
     }
   };
 
@@ -365,11 +416,28 @@ export default function SettingsPage() {
               );
             })()}
           </div>
+        ) : pendingDue > 0n ? (
+          <div>
+            <p className="text-gray-700 text-sm leading-relaxed mb-2">
+              <span className="font-bold">Exit scheduled.</span> It runs after{' '}
+              {new Date(Number(pendingDue) * 1000).toLocaleString()}. Until then your assets and keys are
+              untouched and your account is frozen. Cancelling is a transaction you pay for yourself.
+            </p>
+            <p className="text-xs text-gray-400 mb-4">
+              Cancellations so far: {String(cancellationsData ?? 0n)}. Once an exit has run, burned or transferred assets cannot come back.
+            </p>
+            <button
+              onClick={handleCancelExit}
+              className="bg-white border border-red-300 text-red-600 px-6 py-3 rounded-xl font-bold hover:bg-red-50 transition-all text-sm"
+            >
+              Cancel Exit
+            </button>
+          </div>
         ) : (
           <>
             <p className="text-gray-600 text-sm mb-6 leading-relaxed">
-              The Exit Protocol will signal the ledger that you wish to deactivate your user status.
-              Your cryptographic keys will be destroyed and an erasure proof anchored automatically. This operation anchors an irreversible state change.
+              The Exit Protocol deactivates your user status. Your cryptographic keys will be destroyed and an erasure proof anchored automatically.
+              It runs after a cancellation window, and you can cancel until then. After it has run, it is irreversible. It is free of charge: you only sign a message, and the platform submits it and pays the network fee.
             </p>
 
             <div className="flex flex-col gap-4">
@@ -384,7 +452,7 @@ export default function SettingsPage() {
                 onClick={handleExit}
                 className="bg-red-600 text-white px-6 py-3 rounded-xl font-bold hover:bg-red-700 shadow-md shadow-red-600/10 transition-all text-sm"
               >
-                Initiate On-Chain Exit Protocol
+                Sign and Request Exit (Free)
               </button>
             </div>
           </>

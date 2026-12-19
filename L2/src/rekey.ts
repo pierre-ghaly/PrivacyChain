@@ -26,6 +26,10 @@ export async function rekeyAsset(
       return;
     }
     keyStore.setAssetTxId(assetId, newTxId);
+    // Only ASSET_METADATA and its images were stored under the old txId, and
+    // both now live under the new key, so the previous owner's key protects
+    // nothing and must stop working for them.
+    keyStore.destroyKey(oldTxId);
     console.log(
       `[L2] Rekeyed assetId=${assetId}: txId ${oldTxId}->${newTxId}, ` +
       `metadataCid -> ${result.metadataCid}, ${result.imageCids.length} image(s)`,

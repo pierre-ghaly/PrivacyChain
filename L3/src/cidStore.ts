@@ -3,8 +3,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { config } from './config.js';
 
-// L3's own (txId, dataType) -> CID index — kept local so L3 can resolve
-// its own data without L2 tracking CIDs (see GET /retrieve/by-tx/:txId).
+// L3's own (txId, dataType) -> CID index. L3 is fully self-contained for
+// resolving its own data; L2 never sees a CID for the metadata lookup path.
 let db: Database.Database | null = null;
 
 function getDb(): Database.Database {

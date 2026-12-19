@@ -12,7 +12,10 @@
     "upgrade:local": "hardhat run scripts/upgrade.ts --network localhost",
     "upgrade:sepolia": "hardhat run scripts/upgrade.ts --network sepolia",
     "seed:local": "hardhat run scripts/seed.ts --network localhost",
-    "demo": "hardhat run scripts/demo.ts --network localhost"
+    "demo": "hardhat run scripts/demo.ts --network localhost",
+    "bench:gas": "hardhat run benchmark/gas.ts",
+    "bench:live": "tsx benchmark/live.ts",
+    "bench:cost": "tsx benchmark/cost.ts"
   },
   "keywords": [],
   "author": "",

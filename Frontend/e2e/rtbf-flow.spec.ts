@@ -35,6 +35,8 @@ function rowWithButton(page: Page, text: string, buttonName: string) {
 // down and reconnects — real users never lose it mid-flow via a Link click,
 // so the test shouldn't either.
 test('register, approve, create asset, and erase — full RTBF sequence', async ({ browser }) => {
+  // The exit waits out its (short, in dev) cancellation window before it runs.
+  test.setTimeout(150_000);
   const userContext = await browser.newContext();
   const userPage = await userContext.newPage();
   await installMockWallet(userPage, NEW_USER);
@@ -97,8 +99,13 @@ test('register, approve, create asset, and erase — full RTBF sequence', async 
   await test.step('user requests RTBF exit', async () => {
     await userPage.getByRole('link', { name: 'Settings' }).click();
     await userPage.getByPlaceholder('Confirm by typing your wallet address').fill(NEW_USER);
-    await userPage.getByRole('button', { name: 'Initiate On-Chain Exit Protocol' }).click();
+    await userPage.getByRole('button', { name: 'Sign and Request Exit (Free)' }).click();
     await expect(userPage.getByText(/Exit requested/i)).toBeVisible({ timeout: 15_000 });
+    await expect(userPage.getByText(/Exit scheduled/i)).toBeVisible({ timeout: 15_000 });
+  });
+
+  await test.step('the exit runs when its window ends', async () => {
+    await expect(userPage.getByText(/already exited via the RTBF protocol/i)).toBeVisible({ timeout: 60_000 });
   });
 
   await test.step('L2 anchors the erasure proof automatically (no manual admin action needed)', async () => {

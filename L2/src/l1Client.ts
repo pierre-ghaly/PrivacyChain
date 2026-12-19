@@ -2,7 +2,7 @@ import { ethers } from 'ethers';
 import * as fs from 'fs';
 import { config } from './config';
 
-function loadDeployment(): { address: string; abi: ethers.InterfaceAbi } {
+export function loadDeployment(): { address: string; abi: ethers.InterfaceAbi } {
   const raw = fs.readFileSync(config.deploymentFile, 'utf8');
   return JSON.parse(raw).contracts.AssetRegistry;
 }

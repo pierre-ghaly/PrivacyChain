@@ -183,10 +183,8 @@ async function main() {
   assert(newStillGood.status === 200, 'new txId2/metadataCid still 200s after Alice exits');
 
   console.log('\n== Bob (current owner) sets BURN and exits ==');
-  // Bob still owns this asset, so without an explicit BURN policy his default
-  // TRANSFER_TO_SYSTEM would re-key it to systemAddress on exit (see
-  // scripts/smoke-exit-disposition-rekey.ts) rather than erase it. BURN is
-  // what actually reaches a terminal, no-new-owner erasure here.
+  // Bob still owns this asset. BURN is set explicitly so the terminal,
+  // no-new-owner erasure does not depend on the registration default.
   await (await (registry.connect(bob) as any).setInactivePolicy(2, ethers.ZeroAddress)).wait();
   await (await (registry.connect(bob) as any).requestExit()).wait();
   await waitFor('Bob erasure to complete', async () => {

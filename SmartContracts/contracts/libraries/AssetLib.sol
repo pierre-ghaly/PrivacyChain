@@ -60,6 +60,8 @@ library AssetLib {
         uint256 nextAssetId;
         // ---- append new fields below this line ----
         mapping(uint256 => OwnershipEvent[]) ownershipHistory;
+        // assetId -> index in ownershipHistory -> party -> that party asked for the record to be hidden
+        mapping(uint256 => mapping(uint256 => mapping(address => bool))) recordHidden;
     }
 
     // -------------------------------------------------------------------------

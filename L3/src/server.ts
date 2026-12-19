@@ -7,6 +7,7 @@ import { rekeyRouter } from './routes/rekey.js';
 
 export function createServer(): express.Application {
   const app = express();
+  app.use('/images', express.json({ limit: config.imageBodyLimit }));
   app.use(express.json());
 
   app.use((_req, res, next) => {

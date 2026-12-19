@@ -7,6 +7,6 @@
     "outDir": "dist",
     "resolveJsonModule": true
   },
-  "include": ["scripts", "test", "hardhat.config.ts"],
+  "include": ["scripts", "test", "benchmark", "hardhat.config.ts"],
   "files": ["hardhat.config.ts"]
 }

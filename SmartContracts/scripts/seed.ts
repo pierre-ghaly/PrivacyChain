@@ -21,7 +21,7 @@ import * as path from "path";
  *   • Account #0 = Admin / deployer / systemAddress (ADMIN_ROLE, creates + approves assets)
  *   • Account #1 = Alice  (assetsPublic + transactionsPublic, TRANSFER_TO_USER → Bob)
  *   • Account #2 = Bob    (private, BURN-on-inactive)
- *   • Account #3 = Carol  (assetsPublic, transactions private, TRANSFER_TO_SYSTEM default)
+ *   • Account #3 = Carol  (assetsPublic, transactions private, TRANSFER_TO_SYSTEM on inactive)
  *   • Account #4 = Dave   (registered, submits PII, then rejected — compliance demo)
  *   • Accounts #5+ = intentionally unregistered (test "not-registered" UX state)
  *
@@ -210,8 +210,9 @@ async function main() {
   await (await registry.connect(bob).setVisibility(false, false)).wait();
   await (await registry.connect(bob).setInactivePolicy(InactivePolicy.BURN, ethers.ZeroAddress)).wait();
 
-  // Carol: assets public, transactions private, default TRANSFER_TO_SYSTEM
+  // Carol: assets public, transactions private, TRANSFER_TO_SYSTEM on inactive (the default is BURN)
   await (await registry.connect(carol).setVisibility(true, false)).wait();
+  await (await registry.connect(carol).setInactivePolicy(InactivePolicy.TRANSFER_TO_SYSTEM, ethers.ZeroAddress)).wait();
 
   // -------------------------------------------------------------------------
   // Assets — created by admin (systemAddress), approved, then distributed

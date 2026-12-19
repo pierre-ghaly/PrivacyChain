@@ -122,7 +122,7 @@ async function attach(keyStore: KeyStore, onDisconnect: () => void): Promise<() 
       await rekeyAsset(assetId, newTxId, keyStore);
     }
 
-    await performErasure(user, ids, keyStore, provider, address, abi);
+    await performErasure(user, ids, keyStore, address, abi);
   };
 
   // Reject's *decision* is on-chain (a permanent, public fact); its

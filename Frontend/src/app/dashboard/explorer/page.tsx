@@ -27,6 +27,7 @@ interface AssetHistoryEvent {
   timestamp: number;
   txHash: string;
   keyDestroyed: boolean;
+  hidden: boolean;
 }
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
@@ -125,9 +126,9 @@ export default function GlobalExplorerPage() {
   }, [allAssetsData, publicAssetsData, isAdmin, canBrowse]);
 
   // fetch on-chain audit history when an asset is selected — getAssetHistory
-  // has no role restriction on-chain (ownership history is always public,
-  // same as everything else on L1), so this works for any browsing viewer,
-  // including a fully anonymous one, not just admin.
+  // has no role restriction on-chain, so this works for any browsing viewer,
+  // including a fully anonymous one. Records a participant has hidden come
+  // back blanked unless the viewer is a party to them or the admin.
   useEffect(() => {
     if (!selectedAsset || !publicClient || !canBrowse) return;
     setIsLoadingHistory(true);
@@ -139,6 +140,7 @@ export default function GlobalExplorerPage() {
           abi: ASSET_REGISTRY_ABI,
           functionName: 'getAssetHistory',
           args: [selectedAsset.rawId],
+          account: userWalletAddress,
         }) as any;
 
         setUniqueOwnersCount(Number(historyData.uniqueOwnerCount) || 1);
@@ -161,6 +163,7 @@ export default function GlobalExplorerPage() {
             timestamp: Number(record.timestamp),
             txHash: record.transactionId ? record.transactionId.toString() : "0",
             keyDestroyed: !!record.keyDestroyed,
+            hidden: !!record.hidden,
           };
         });
 
@@ -174,7 +177,7 @@ export default function GlobalExplorerPage() {
     };
 
     fetchHistory();
-  }, [selectedAsset?.rawId, publicClient, isAdmin]);
+  }, [selectedAsset?.rawId, publicClient, isAdmin, userWalletAddress]);
 
   // Distinct from `l2AssetDetail` itself so the panel can tell "still
   // awaiting your signature" apart from "signed but nothing came back" —
@@ -679,16 +682,22 @@ export default function GlobalExplorerPage() {
                           <span className={`w-1.5 h-1.5 rounded-full ${evt.keyDestroyed ? 'bg-red-500' : 'bg-blue-500'}`} />
                           {evt.type}
                         </p>
-                        <p className="text-[10px] text-gray-400 mt-0.5">
-                          From: {evt.from.startsWith("0x") && evt.from.length > 10
-                            ? `${evt.from.slice(0, 6)}...${evt.from.slice(-4)}`
-                            : evt.from}
-                        </p>
-                        <p className="text-[10px] text-gray-400">
-                          To: {evt.to.startsWith("0x") && evt.to.length > 10
-                            ? `${evt.to.slice(0, 6)}...${evt.to.slice(-4)}`
-                            : evt.to}
-                        </p>
+                        {evt.hidden && evt.from === ZERO_ADDRESS && evt.to === ZERO_ADDRESS ? (
+                          <p className="text-[10px] text-gray-400 mt-0.5 italic">Hidden by a participant</p>
+                        ) : (
+                          <>
+                            <p className="text-[10px] text-gray-400 mt-0.5">
+                              From: {evt.from.startsWith("0x") && evt.from.length > 10
+                                ? `${evt.from.slice(0, 6)}...${evt.from.slice(-4)}`
+                                : evt.from}
+                            </p>
+                            <p className="text-[10px] text-gray-400">
+                              To: {evt.to.startsWith("0x") && evt.to.length > 10
+                                ? `${evt.to.slice(0, 6)}...${evt.to.slice(-4)}`
+                                : evt.to}
+                            </p>
+                          </>
+                        )}
                       </div>
                       <div className="text-right">
                         <span className="text-[10px] font-mono text-gray-400 block">{evt.date}</span>

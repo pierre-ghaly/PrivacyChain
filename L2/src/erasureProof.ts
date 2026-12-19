@@ -1,41 +1,13 @@
 import { ethers } from 'ethers';
-import { config } from './config';
 import { computeErasureProofHash } from './crypto';
 import type { KeyStore } from './keyStore';
 import { sseManager } from './sseManager';
-
-// A fresh ethers.Wallet computes its nonce fresh per send via the provider,
-// which is not safe when performErasure runs more than once in the same
-// process lifetime (e.g. two users exiting a few seconds apart) — the
-// second call can race the first and reuse a stale nonce. NonceManager
-// tracks nonces in-process instead, so kept as a module-level singleton
-// (one per admin signer) rather than recreated per call.
-//
-// eventListener.ts tears down and replaces its WebSocketProvider on every
-// reconnect (heartbeat failure, socket close, or the periodic forced
-// resubscribe — see eventListener.ts), and passes whichever provider is
-// current into performErasure each time. A signer cached against the
-// *first* provider forever would silently keep using it after later
-// reconnects destroy it, so recordErasureProof() would fail with
-// "provider destroyed" on every call after the first reconnect — track
-// which provider the cached signer was built against and rebuild it
-// whenever that identity changes, rather than caching unconditionally.
-let adminSigner: ethers.NonceManager | null = null;
-let adminSignerProvider: ethers.WebSocketProvider | null = null;
-
-function getAdminSigner(provider: ethers.WebSocketProvider): ethers.NonceManager {
-  if (!adminSigner || adminSignerProvider !== provider) {
-    adminSigner = new ethers.NonceManager(new ethers.Wallet(config.adminPrivateKey, provider));
-    adminSignerProvider = provider;
-  }
-  return adminSigner;
-}
+import { getAdminSigner } from './adminSigner';
 
 export async function performErasure(
   user: string,
   txIds: string[],
   keyStore: KeyStore,
-  provider: ethers.WebSocketProvider,
   contractAddress: string,
   contractAbi: ethers.InterfaceAbi,
 ): Promise<void> {
@@ -48,7 +20,7 @@ export async function performErasure(
 
   console.log(`[L2] Erasure proof hash: ${proofHash}`);
 
-  const signer = getAdminSigner(provider);
+  const signer = getAdminSigner();
   const contract = new ethers.Contract(contractAddress, contractAbi, signer);
 
   try {

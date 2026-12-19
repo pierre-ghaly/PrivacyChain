@@ -2,6 +2,7 @@ import { config } from './config';
 import { KeyStore } from './keyStore';
 import { createServer } from './server';
 import { startEventListener } from './eventListener';
+import { startExitScheduler } from './exitScheduler';
 
 // WebSocket connection failures surface as unhandled 'error' events on the
 // underlying ws.WebSocket before ethers attaches its own listener. Log and
@@ -23,6 +24,7 @@ async function main(): Promise<void> {
     console.log(`[L2] Key Management Service listening on :${config.port}`);
   });
 
+  startExitScheduler();
   await startEventListener(keyStore);
 }
 

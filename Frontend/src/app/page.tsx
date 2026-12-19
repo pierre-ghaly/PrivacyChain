@@ -18,7 +18,7 @@ interface KeyReadyPayload {
 export default function Home() {
   const { address, isConnected } = useAccount();
   const { disconnect } = useDisconnect();
-  
+
   const { writeContractAsync } = useWriteContract();
   const { signMessageAsync } = useSignMessage();
 

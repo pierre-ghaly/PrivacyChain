@@ -17,7 +17,7 @@ library UserConfigLib {
     /**
      * @notice What happens to a user's assets when their account is deactivated.
      *
-     * TRANSFER_TO_SYSTEM  – assets revert to the canonical system address (default).
+     * TRANSFER_TO_SYSTEM  – assets revert to the canonical system address.
      * TRANSFER_TO_USER    – assets go to a pre-designated beneficiary address.
      * BURN                – assets stay in the deactivated account and become
      *                       permanently inaccessible (effectively burned).
@@ -28,13 +28,10 @@ library UserConfigLib {
      * @notice Per-user configuration.  New opt-in/out features should be appended
      *         here; never reorder or remove existing fields.
      *
-     * @param assetsPublic         Off-chain services may index and display this
-     *                             user's asset holdings publicly. Advisory only —
-     *                             not currently read or enforced by L2, L3, or the
-     *                             Frontend; nothing consumes this flag yet.
-     * @param transactionsPublic   Off-chain services may display this user's
-     *                             transaction history publicly. Same advisory-only
-     *                             caveat as assetsPublic.
+     * @param assetsPublic         Whether the user's assets may appear in the public Explorer. The registry
+     *                             reads it in isAssetPubliclyVisible, and L2 gates the Explorer on that view.
+     * @param transactionsPublic   Whether third parties may see the user's ownership records and transaction
+     *                             ids. The registry blanks every record that names the user while it is false.
      * @param inactivePolicy       Governs asset fate on account deactivation.
      * @param inactiveBeneficiary  Target address for TRANSFER_TO_USER policy;
      *                             zero for all other policies.
@@ -59,13 +56,13 @@ library UserConfigLib {
 
     /**
      * @notice Returns the default config written when a user is first registered.
-     *         Assets and transactions are public; assets go to the system on deactivation.
+     *         Assets and transactions are public; assets are burned on deactivation.
      */
     function defaultConfig() internal pure returns (Config memory) {
         return Config({
             assetsPublic: true,
             transactionsPublic: true,
-            inactivePolicy: InactivePolicy.TRANSFER_TO_SYSTEM,
+            inactivePolicy: InactivePolicy.BURN,
             inactiveBeneficiary: address(0)
         });
     }

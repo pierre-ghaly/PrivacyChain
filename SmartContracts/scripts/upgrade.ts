@@ -3,53 +3,53 @@ import { ethers, upgrades } from "hardhat";
 /**
  * Upgrade script for the AssetRegistry UUPS proxy.
  *
- * How it works:
- *   1. The proxy contract (deployed once by deploy.ts) holds all state and
- *      keeps the same address forever.
- *   2. This script deploys a NEW implementation contract containing updated
- *      logic and tells the proxy to point to it.
- *   3. The proxy's `_authorizeUpgrade` requires ADMIN_ROLE, so only an
- *      authorized signer can execute this.
- *   4. Storage layout is validated automatically by @openzeppelin/hardhat-upgrades.
- *      It will reject any change that reorders, removes, or changes the type of
- *      existing state variables — only appending new ones is allowed.
+ * Once the proxy is wired to an UpgradeGate (deploy.ts does this), only the
+ * gate can upgrade it, in two steps separated by the gate's minimum delay.
  *
- * Usage:
- *   PROXY_ADDRESS=0x... npx hardhat run scripts/upgrade.ts --network <network>
+ *   Step 1, announce:
+ *     PROXY_ADDRESS=0x... GATE_ADDRESS=0x... CATEGORY=BUSINESS|MAINTENANCE \
+ *       npx hardhat run scripts/upgrade.ts --network <network>
+ *     Deploys the new implementation (storage layout validated by
+ *     @openzeppelin/hardhat-upgrades) and announces it. Prints the proposal id.
+ *     A BUSINESS upgrade makes every user approve again before L2 serves
+ *     their data.
  *
- * If the new implementation needs one-time initialization of newly added state,
- * add a function guarded by `reinitializer(2)` (or the next version number)
- * and call it after upgrading.
+ *   Step 2, execute, after the delay:
+ *     GATE_ADDRESS=0x... PROPOSAL_ID=<id> \
+ *       npx hardhat run scripts/upgrade.ts --network <network>
+ *
+ * New state may only be appended. If the new implementation needs one-time
+ * initialisation, guard it with `reinitializer(n)` and pass its calldata
+ * through UPGRADE_CALLDATA (the same value in both steps).
  */
 async function main() {
-  const proxyAddress = process.env.PROXY_ADDRESS;
-  if (!proxyAddress) {
-    throw new Error("Set PROXY_ADDRESS env var to the deployed proxy address");
+  const gateAddress = process.env.GATE_ADDRESS;
+  if (!gateAddress) throw new Error("Set GATE_ADDRESS to the deployed UpgradeGate");
+  const gate = await ethers.getContractAt("UpgradeGate", gateAddress);
+  const calldata = process.env.UPGRADE_CALLDATA ?? "0x";
+
+  if (process.env.PROPOSAL_ID) {
+    const id = BigInt(process.env.PROPOSAL_ID);
+    await (await gate.execute(id, calldata)).wait();
+    console.log("Executed proposal", id.toString(), "- upgrade epoch is now", (await gate.upgradeEpoch()).toString());
+    return;
   }
 
-  const [deployer] = await ethers.getSigners();
-  console.log("Upgrading with account:", deployer.address);
-  console.log("Proxy address:", proxyAddress);
+  const proxyAddress = process.env.PROXY_ADDRESS;
+  if (!proxyAddress) throw new Error("Set PROXY_ADDRESS to the deployed proxy address");
+  const category = process.env.CATEGORY === "BUSINESS" ? 1 : 0;
 
-  // Replace "AssetRegistry" with "AssetRegistryV2" (or whatever the new
-  // contract name is) when the upgraded logic lives in a separate file.
   const AssetRegistryV2 = await ethers.getContractFactory("AssetRegistry");
-
-  // This call:
-  //   a) Compiles and validates storage layout compatibility
-  //   b) Deploys the new implementation contract
-  //   c) Calls upgradeTo() on the proxy (which triggers _authorizeUpgrade)
-  const upgraded = await upgrades.upgradeProxy(proxyAddress, AssetRegistryV2, {
-    kind: "uups",
-  });
-
-  await upgraded.waitForDeployment();
-
-  const implAddress = await upgrades.erc1967.getImplementationAddress(proxyAddress);
-
-  console.log("Upgrade successful!");
-  console.log("  Proxy (unchanged):", proxyAddress);
-  console.log("  New implementation:", implAddress);
+  const implementation = await upgrades.prepareUpgrade(proxyAddress, AssetRegistryV2, { kind: "uups" });
+  const tx = await gate.propose(implementation as string, calldata, category);
+  const receipt = await tx.wait();
+  const event = receipt!.logs
+    .map((l: any) => { try { return gate.interface.parseLog(l); } catch { return null; } })
+    .find((e: any) => e?.name === "UpgradeAnnounced");
+  console.log("Announced proposal", event!.args.id.toString());
+  console.log("  Implementation:", implementation);
+  console.log("  Category:      ", category === 1 ? "BUSINESS" : "MAINTENANCE");
+  console.log("  Executable at: ", new Date(Number(event!.args.executableAt) * 1000).toISOString());
 }
 
 main().catch((error) => {

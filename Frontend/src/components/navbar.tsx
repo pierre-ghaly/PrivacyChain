@@ -2,10 +2,10 @@
 import { ConnectButton } from '@rainbow-me/rainbowkit';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useAccount, useReadContract } from 'wagmi';
+import { useAccount, useReadContract, useWriteContract } from 'wagmi';
 import { useEffect, useState } from 'react';
 import { keccak256, toHex } from 'viem';
-import { ASSET_REGISTRY_ADDRESS, ASSET_REGISTRY_ABI } from '@/contracts';
+import { ASSET_REGISTRY_ADDRESS, ASSET_REGISTRY_ABI, UPGRADE_GATE_ADDRESS, UPGRADE_GATE_ABI } from '@/contracts';
 
 const ADMIN_ROLE_HASH = keccak256(toHex("ADMIN_ROLE")) as `0x${string}`;
 
@@ -40,7 +40,42 @@ export default function Navbar() {
   const isExplorerPublic = Number(explorerAccessMode ?? 0) === 1;
   const canBrowseExplorer = isAdmin || isExplorerPublic;
 
+  // After a BUSINESS upgrade L2 serves no data for this account until it approves the new version.
+  const { writeContractAsync } = useWriteContract();
+  const [approving, setApproving] = useState(false);
+  const { data: isCurrent, refetch: refetchCurrent } = useReadContract({
+    address: UPGRADE_GATE_ADDRESS,
+    abi: UPGRADE_GATE_ABI,
+    functionName: 'isCurrent',
+    args: address ? [address] : undefined,
+    query: { enabled: mounted && isConnected && !!address && !!UPGRADE_GATE_ADDRESS, refetchInterval: 10000 },
+  });
+  const needsApproval = mounted && isConnected && isCurrent === false;
+
+  const approveUpgrade = async () => {
+    setApproving(true);
+    try {
+      await writeContractAsync({ address: UPGRADE_GATE_ADDRESS!, abi: UPGRADE_GATE_ABI, functionName: 'approve' });
+      await refetchCurrent();
+    } finally {
+      setApproving(false);
+    }
+  };
+
   return (
+    <>
+    {needsApproval && (
+      <div className="flex items-center justify-between gap-4 px-8 py-3 bg-amber-50 border-b border-amber-200 text-sm text-amber-900">
+        <span>The platform was upgraded. Your assets stay hidden, and your data is not served, until you approve the new version.</span>
+        <button
+          onClick={approveUpgrade}
+          disabled={approving}
+          className="text-xs font-bold border border-amber-900 px-3 py-1.5 rounded-md hover:bg-amber-900 hover:text-white transition-all disabled:opacity-50"
+        >
+          {approving ? 'Approving...' : 'Approve Upgrade'}
+        </button>
+      </div>
+    )}
     <nav className="flex items-center justify-between px-8 py-5 border-b border-gray-100 bg-white">
       <div className="flex items-center gap-12">
         <Link href="/" className="text-xl font-semibold tracking-tight text-black">
@@ -116,5 +151,6 @@ export default function Navbar() {
         <ConnectButton showBalance={false} chainStatus="none" />
       </div>
     </nav>
+    </>
   );
 }
