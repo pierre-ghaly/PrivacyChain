@@ -7,7 +7,8 @@ import * as path from "path";
  *
  * Drives the full 9-step flow across all three layers without a Frontend,
  * routing every L3 call through L2's real signed-session gateway exactly
- * as the Frontend does — L3 rejects direct callers, so this script authenticates
+ * as the Frontend does — L3 rejects direct callers (it is locked to L2 as its
+ * only caller), so this script authenticates
  * as Dave (a SIWE-lite nonce + signature) before touching /l3/*.
  *   Steps 1–3  → L1 on-chain operations (register, approve, create asset)
  *   Steps 4–5  → L2 gateway → L3 encrypted storage (USER_PII + ASSET_METADATA)

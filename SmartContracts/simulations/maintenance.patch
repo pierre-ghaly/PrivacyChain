@@ -1,0 +1,13 @@
+--- a/contracts/AssetRegistry.sol
++++ b/contracts/AssetRegistry.sol
+@@ -297,6 +297,10 @@
+ 
+     function getMyConfig() external view onlyRegisteredAndActive returns (UserConfigLib.Config memory) {
+         return userConfigs[msg.sender];
++    }
++
++    function registryName() external pure returns (string memory) {
++        return "PrivacyChain AssetRegistry";
+     }
+ 
+     // -------------------------------------------------------------------------

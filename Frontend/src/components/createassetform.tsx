@@ -34,7 +34,7 @@ function fileToBase64(file: File): Promise<string> {
 
 // Shared by the admin and self-service "create asset" pages: mints the asset
 // on L1, then — once L2 signals the per-transaction key is ready — encrypts
-// and stores the description/category/image on L3 (see FRONTEND_L2_L3.md).
+// and stores the description/category/image on L3.
 // Matches the 14 MB base64 body limit on the L2 and L3 image routes.
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 

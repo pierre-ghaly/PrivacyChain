@@ -2,7 +2,7 @@ import { ethers } from 'ethers';
 import { computeErasureProofHash } from './crypto';
 import type { KeyStore } from './keyStore';
 import { sseManager } from './sseManager';
-import { getAdminSigner } from './adminSigner';
+import { getAdminSigner, sendAsAdmin } from './adminSigner';
 
 export async function performErasure(
   user: string,
@@ -24,9 +24,9 @@ export async function performErasure(
   const contract = new ethers.Contract(contractAddress, contractAbi, signer);
 
   try {
-    const tx = await (contract as any).recordErasureProof(user, proofHash, timestamp);
+    const tx = await sendAsAdmin<ethers.ContractTransactionResponse>(() => (contract as any).recordErasureProof(user, proofHash, timestamp));
     const receipt = await tx.wait();
-    console.log(`[L2] recordErasureProof confirmed (block ${receipt.blockNumber}): ${tx.hash}`);
+    console.log(`[L2] recordErasureProof confirmed (block ${receipt?.blockNumber}): ${tx.hash}`);
 
     sseManager.push(user, 'ERASURE_COMPLETE', {
       user,

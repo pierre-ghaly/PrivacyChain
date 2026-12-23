@@ -16,3 +16,17 @@ export function getAdminSigner(): ethers.NonceManager {
   }
   return signer;
 }
+
+const isStaleNonce = (err: any) => err?.code === 'NONCE_EXPIRED' || /nonce (has already been used|too low)/i.test(err?.message ?? '');
+
+// The admin account can also send transactions from a wallet, which leaves the in-process counter behind the
+// chain. A reset and one retry resynchronise it.
+export async function sendAsAdmin<T>(send: () => Promise<T>): Promise<T> {
+  try {
+    return await send();
+  } catch (err) {
+    if (!isStaleNonce(err)) throw err;
+    getAdminSigner().reset();
+    return send();
+  }
+}

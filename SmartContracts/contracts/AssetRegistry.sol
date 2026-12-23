@@ -718,7 +718,7 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
     }
 
     function ownerAssetCount(address _user) external view returns (uint256) {
-        return _assets.ownerAssetCount[_user];
+        return _assets.userAssetIds[_user].length;
     }
 
     function nextAssetId() external view returns (uint256) {

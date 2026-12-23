@@ -1,5 +1,5 @@
 import { ethers } from 'ethers';
-import { getAdminSigner } from './adminSigner';
+import { getAdminSigner, sendAsAdmin } from './adminSigner';
 import { loadDeployment } from './l1Client';
 
 const EXIT_TYPES = {
@@ -60,7 +60,7 @@ export async function submitSignedExit(user: string, deadline: string, signature
   }
 
   try {
-    const tx = await (contract as any).exitUser(user, deadline, signature);
+    const tx = await sendAsAdmin<ethers.ContractTransactionResponse>(() => (contract as any).exitUser(user, deadline, signature));
     await tx.wait();
     return tx.hash;
   } catch (err: any) {

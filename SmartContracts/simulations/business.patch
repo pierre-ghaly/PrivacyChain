@@ -1,0 +1,12 @@
+--- a/contracts/AssetRegistry.sol
++++ b/contracts/AssetRegistry.sol
+@@ -311,7 +311,9 @@
+         _touch();
+         uint256 txId = _transactions.record(msg.sender);
+         uint256 assetId = _assets.create(_name, msg.sender, txId, platformDefaultAssetVisibility);
++        _assets.approve(assetId);
+         emit AssetCreated(assetId, msg.sender, _name, txId);
++        emit AssetApproved(assetId, msg.sender, txId);
+         return assetId;
+     }
+ 

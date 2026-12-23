@@ -15,7 +15,9 @@
     "demo": "hardhat run scripts/demo.ts --network localhost",
     "bench:gas": "hardhat run benchmark/gas.ts",
     "bench:live": "tsx benchmark/live.ts",
-    "bench:cost": "tsx benchmark/cost.ts"
+    "bench:cost": "tsx benchmark/cost.ts",
+    "scenario": "tsx scripts/scenario.ts",
+    "simulate-upgrade": "tsx scripts/simulate-upgrade.ts"
   },
   "keywords": [],
   "author": "",

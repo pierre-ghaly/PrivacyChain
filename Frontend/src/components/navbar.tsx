@@ -5,7 +5,7 @@ import { usePathname } from 'next/navigation';
 import { useAccount, useReadContract, useWriteContract } from 'wagmi';
 import { useEffect, useState } from 'react';
 import { keccak256, toHex } from 'viem';
-import { ASSET_REGISTRY_ADDRESS, ASSET_REGISTRY_ABI, UPGRADE_GATE_ADDRESS, UPGRADE_GATE_ABI } from '@/contracts';
+import { ASSET_REGISTRY_ADDRESS, ASSET_REGISTRY_ABI, UPGRADE_GATE_ADDRESS, UPGRADE_GATE_ABI, L2_SERVER_URL } from '@/contracts';
 
 const ADMIN_ROLE_HASH = keccak256(toHex("ADMIN_ROLE")) as `0x${string}`;
 
@@ -52,6 +52,34 @@ export default function Navbar() {
   });
   const needsApproval = mounted && isConnected && isCurrent === false;
 
+  // An upgrade that bypassed the gate cannot be fixed by an approval: L2 serves nobody until the platform resolves it.
+  const [bypassed, setBypassed] = useState(false);
+  useEffect(() => {
+    if (!mounted || !isConnected || !address) return;
+    let live = true;
+    const check = async () => {
+      try {
+        const res = await fetch(`${L2_SERVER_URL}/status/upgrade/${address}`);
+        if (res.ok && live) setBypassed(((await res.json()) as { status: string }).status === 'not-via-gate');
+      } catch {
+        // L2 unreachable: nothing to report here.
+      }
+    };
+    check();
+    const timer = setInterval(check, 10000);
+    return () => { live = false; clearInterval(timer); };
+  }, [mounted, isConnected, address]);
+
+  // A scheduled exit makes the account private until it runs or is cancelled.
+  const { data: pendingExitData } = useReadContract({
+    address: ASSET_REGISTRY_ADDRESS,
+    abi: ASSET_REGISTRY_ABI,
+    functionName: 'pendingExit',
+    args: address ? [address] : undefined,
+    query: { enabled: mounted && isConnected && !!address, refetchInterval: 5000 },
+  });
+  const exitDue = pendingExitData ? Number((pendingExitData as [bigint, boolean])[0]) : 0;
+
   const approveUpgrade = async () => {
     setApproving(true);
     try {
@@ -64,6 +92,19 @@ export default function Navbar() {
 
   return (
     <>
+    {mounted && isConnected && bypassed && (
+      <div className="px-8 py-3 bg-red-50 border-b border-red-200 text-sm text-red-900">
+        The platform contract was changed outside the upgrade gate. Nothing is served, and no approval can fix it, until the platform resolves this.
+      </div>
+    )}
+    {exitDue > 0 && (
+      <div className="flex items-center justify-between gap-4 px-8 py-3 bg-red-50 border-b border-red-200 text-sm text-red-900">
+        <span>An exit is scheduled for {new Date(exitDue * 1000).toLocaleString()}. Your assets and transactions are private to other users until then.</span>
+        <Link href="/dashboard/settings" className="text-xs font-bold border border-red-900 px-3 py-1.5 rounded-md hover:bg-red-900 hover:text-white transition-all">
+          Review
+        </Link>
+      </div>
+    )}
     {needsApproval && (
       <div className="flex items-center justify-between gap-4 px-8 py-3 bg-amber-50 border-b border-amber-200 text-sm text-amber-900">
         <span>The platform was upgraded. Your assets stay hidden, and your data is not served, until you approve the new version.</span>

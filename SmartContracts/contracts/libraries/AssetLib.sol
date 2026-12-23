@@ -53,6 +53,7 @@ library AssetLib {
     struct Registry {
         mapping(uint256 => Asset) assets;
         mapping(uint256 => address) assetToOwner;
+        /// Retired: the count is the length of `userAssetIds`. The slot stays so the storage layout is unchanged.
         mapping(address => uint256) ownerAssetCount;
         /// Enumerable set of asset IDs per user (swap-and-pop for O(1) removal)
         mapping(address => uint256[]) userAssetIds;
@@ -76,16 +77,13 @@ library AssetLib {
         bool _isPublic
     ) internal returns (uint256 assetId) {
         assetId = r.nextAssetId++;
-        r.assets[assetId] = Asset({
-            id: assetId,
-            name: _name,
-            status: Status.PENDING,
-            createdAt: block.timestamp,
-            exists: true,
-            isPublic: _isPublic
-        });
+        Asset storage a = r.assets[assetId];
+        a.id = assetId;
+        a.name = _name;
+        a.createdAt = block.timestamp;
+        a.exists = true;
+        a.isPublic = _isPublic;
         r.assetToOwner[assetId] = _owner;
-        r.ownerAssetCount[_owner]++;
         _addToUser(r, _owner, assetId);
         r.ownershipHistory[assetId].push(OwnershipEvent({
             from: address(0),
@@ -117,8 +115,6 @@ library AssetLib {
         EventType _eventType
     ) internal {
         r.assetToOwner[_assetId] = _to;
-        r.ownerAssetCount[_from]--;
-        r.ownerAssetCount[_to]++;
         _removeFromUser(r, _from, _assetId);
         _addToUser(r, _to, _assetId);
         r.ownershipHistory[_assetId].push(OwnershipEvent({
@@ -138,7 +134,6 @@ library AssetLib {
     ) internal {
         r.assets[_assetId].exists = false;
         r.assetToOwner[_assetId] = address(0);
-        r.ownerAssetCount[_owner]--;
         _removeFromUser(r, _owner, _assetId);
         r.ownershipHistory[_assetId].push(OwnershipEvent({
             from: _owner,
@@ -183,10 +178,12 @@ library AssetLib {
     function _removeFromUser(Registry storage r, address _user, uint256 _assetId) private {
         uint256[] storage ids = r.userAssetIds[_user];
         uint256 index = r.assetIdToIndex[_assetId];
-        uint256 lastId = ids[ids.length - 1];
-
-        ids[index] = lastId;
-        r.assetIdToIndex[lastId] = index;
+        uint256 last = ids.length - 1;
+        if (index != last) {
+            uint256 lastId = ids[last];
+            ids[index] = lastId;
+            r.assetIdToIndex[lastId] = index;
+        }
         ids.pop();
         delete r.assetIdToIndex[_assetId];
     }

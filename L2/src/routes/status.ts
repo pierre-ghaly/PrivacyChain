@@ -1,8 +1,15 @@
 import { Router } from 'express';
 import type { KeyStore } from '../keyStore';
+import { upgradeStatus } from '../upgradeGate';
 
 export function statusRouter(keyStore: KeyStore): Router {
   const router = Router();
+
+  // GET /status/upgrade/:user
+  // Whether L2 would serve this user: 'current', 'approval-required' or 'not-via-gate'.
+  router.get('/upgrade/:user', async (req, res) => {
+    res.json({ status: await upgradeStatus(req.params.user) });
+  });
 
   // GET /status/:user
   // Returns erasure status for a user: how many keys exist, how many destroyed.

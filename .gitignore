@@ -51,3 +51,6 @@ SmartContracts/benchmark/results/
 
 # Ad hoc scratch/diagnostic files, never meant to be committed
 .tmp-*
+
+# Temporary projects built by SmartContracts/scripts/simulate-upgrade.ts
+SmartContracts/.simulation/

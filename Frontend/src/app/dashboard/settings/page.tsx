@@ -6,6 +6,8 @@ import { isAddress } from "viem";
 import { useReadContract, useWriteContract, useAccount, useSignMessage, useSignTypedData, useChainId } from "wagmi";
 import { ASSET_REGISTRY_ADDRESS, ASSET_REGISTRY_ABI, L2_SERVER_URL } from "@/contracts";
 import { getAuthHeader } from "@/lib/l2Auth";
+import { formatDuration } from "@/lib/format";
+import { DataRecovery } from "@/components/datarecovery";
 
 export default function SettingsPage() {
   const { address } = useAccount();
@@ -59,6 +61,22 @@ export default function SettingsPage() {
     args: address ? [address] : undefined,
     query: { enabled: !!address }
   });
+  const { data: exitWindowData } = useReadContract({
+    address: ASSET_REGISTRY_ADDRESS,
+    abi: ASSET_REGISTRY_ABI,
+    functionName: 'exitWindow',
+  });
+  const { data: freeCancellationsData } = useReadContract({
+    address: ASSET_REGISTRY_ADDRESS,
+    abi: ASSET_REGISTRY_ABI,
+    functionName: 'freeCancellations',
+  });
+  const exitWindowSeconds = Number((exitWindowData as bigint | undefined) ?? 0n);
+  const freeCancellations = Number((freeCancellationsData as bigint | undefined) ?? 0n);
+  const cancellations = Number((cancellationsData as bigint | undefined) ?? 0n);
+  // Beyond the limit the platform no longer submits the exit for the user, who then submits it and pays the network fee.
+  const freeLimitUsed = cancellations > freeCancellations;
+  const pendingByInactivity = pendingData ? (pendingData as [bigint, boolean])[1] : false;
 
   const [myPii, setMyPii] = useState<{ realName: string; email: string; address?: string } | null>(null);
   const [piiStatus, setPiiStatus] = useState<'loading' | 'found' | 'erased' | 'not_stored' | 'auth_declined'>('loading');
@@ -148,6 +166,10 @@ export default function SettingsPage() {
   }, [userConfig]);
 
   const handleSaveVisibility = async () => {
+    if (pendingDue > 0n) {
+      toast.error("Your account is private while an exit is pending. Cancel the exit to change it.");
+      return;
+    }
     const onChain = getOnChainConfig();
     if (assetsPublic === onChain.assetsPublic && transactionsPublic === onChain.transactionsPublic) {
       toast("No changes to save.");
@@ -244,6 +266,49 @@ export default function SettingsPage() {
     }
   };
 
+  // The user submits the exit and pays the network fee, which is what happens once the free cancellations are used up.
+  const handleSelfExit = async () => {
+    if (confirmAddress.toLowerCase() !== address?.toLowerCase()) {
+      toast.error("The address entered does not match your connected wallet");
+      return;
+    }
+    const toastId = toast.loading('Submitting your exit request...');
+    try {
+      await writeContractAsync({
+        address: ASSET_REGISTRY_ADDRESS,
+        abi: ASSET_REGISTRY_ABI,
+        functionName: 'requestExit',
+      });
+      toast.success('Exit requested. It runs when the cancellation window ends.', { id: toastId });
+      setConfirmAddress("");
+      setTimeout(() => {
+        refetchPending();
+        refetchExitStatus();
+      }, 2000);
+    } catch (error: any) {
+      toast.error(error.shortMessage || error.message || 'Exit request aborted.', { id: toastId });
+    }
+  };
+
+  // Any action on the account cancels an exit scheduled for inactivity. Re-saving the current policy changes nothing else.
+  const handleKeepAccount = async () => {
+    const onChain = getOnChainConfig();
+    const toastId = toast.loading('Confirming that your account is in use...');
+    try {
+      await writeContractAsync({
+        address: ASSET_REGISTRY_ADDRESS,
+        abi: ASSET_REGISTRY_ABI,
+        functionName: 'setInactivePolicy',
+        args: [onChain.inactivePolicy, onChain.inactivePolicy === 1 ? onChain.beneficiary : "0x0000000000000000000000000000000000000000"],
+      });
+      toast.success('Done. The scheduled exit is cancelled.', { id: toastId });
+      refetchPending();
+      refetchConfig();
+    } catch (error: any) {
+      toast.error(error.shortMessage || error.message || 'Action failed.', { id: toastId });
+    }
+  };
+
   const handleCancelExit = async () => {
     const toastId = toast.loading('Cancelling your exit...');
     try {
@@ -314,7 +379,12 @@ export default function SettingsPage() {
       <Card className="p-6 border-gray-100">
         <h2 className="text-black font-bold text-lg mb-1">Privacy Preferences</h2>
         <p className="text-xs text-gray-400 mb-6">Control what data is visible to other nodes on the registry.</p>
-        
+        {pendingDue > 0n && (
+          <p className="text-xs text-amber-700 bg-amber-50 rounded-xl p-3 border border-amber-200 mb-4">
+            An exit is pending, so your assets and transactions are private to other users for now. If you cancel the exit,
+            the settings below return to what they were before.
+          </p>
+        )}
         <div className="space-y-4 mb-6">
           <label className="flex items-center justify-between p-3 bg-gray-50 rounded-xl border border-gray-100 cursor-pointer">
             <div>
@@ -325,6 +395,7 @@ export default function SettingsPage() {
               type="checkbox" 
               className="w-4 h-4 accent-black rounded" 
               checked={assetsPublic}
+              disabled={pendingDue > 0n}
               onChange={(e) => setAssetsPublic(e.target.checked)}
             />
           </label>
@@ -338,6 +409,7 @@ export default function SettingsPage() {
               type="checkbox" 
               className="w-4 h-4 accent-black rounded"
               checked={transactionsPublic}
+              disabled={pendingDue > 0n}
               onChange={(e) => setTransactionsPublic(e.target.checked)}
             />
           </label>
@@ -346,7 +418,8 @@ export default function SettingsPage() {
         <div className="flex justify-end">
           <button 
             onClick={handleSaveVisibility}
-            className="bg-black text-white text-xs font-bold px-4 py-2 rounded-xl hover:bg-gray-800 transition-all"
+            disabled={pendingDue > 0n}
+            className="disabled:opacity-40 bg-black text-white text-xs font-bold px-4 py-2 rounded-xl hover:bg-gray-800 transition-all"
           >
             Save Privacy Rules
           </button>
@@ -395,6 +468,8 @@ export default function SettingsPage() {
         </div>
       </Card>
 
+      <DataRecovery address={address} hasExited={hasExited} />
+
       {/* danger zone container */}
       <Card className="border-red-100 bg-red-50/10 p-8 border-2 rounded-2xl">
         <h2 className="text-red-600 font-bold text-xl mb-1">Danger Zone</h2>
@@ -417,27 +492,51 @@ export default function SettingsPage() {
             })()}
           </div>
         ) : pendingDue > 0n ? (
-          <div>
-            <p className="text-gray-700 text-sm leading-relaxed mb-2">
-              <span className="font-bold">Exit scheduled.</span> It runs after{' '}
-              {new Date(Number(pendingDue) * 1000).toLocaleString()}. Until then your assets and keys are
-              untouched and your account is frozen. Cancelling is a transaction you pay for yourself.
-            </p>
-            <p className="text-xs text-gray-400 mb-4">
-              Cancellations so far: {String(cancellationsData ?? 0n)}. Once an exit has run, burned or transferred assets cannot come back.
-            </p>
-            <button
-              onClick={handleCancelExit}
-              className="bg-white border border-red-300 text-red-600 px-6 py-3 rounded-xl font-bold hover:bg-red-50 transition-all text-sm"
-            >
-              Cancel Exit
-            </button>
-          </div>
+          pendingByInactivity ? (
+            <div>
+              <p className="text-gray-700 text-sm leading-relaxed mb-2">
+                <span className="font-bold">Exit scheduled for inactivity.</span> Your account has been inactive for longer than the
+                inactivity period, so an exit is due after {new Date(Number(pendingDue) * 1000).toLocaleString()}.
+              </p>
+              <p className="text-xs text-gray-400 mb-4">
+                Any action on your account cancels it, and this cancellation does not count against your free cancellations.
+                Until it runs, your assets and transactions are private to other users.
+              </p>
+              <button
+                onClick={handleKeepAccount}
+                className="bg-white border border-red-300 text-red-600 px-6 py-3 rounded-xl font-bold hover:bg-red-50 transition-all text-sm"
+              >
+                I am still here, keep my account
+              </button>
+            </div>
+          ) : (
+            <div>
+              <p className="text-gray-700 text-sm leading-relaxed mb-2">
+                <span className="font-bold">Exit scheduled.</span> It runs after{' '}
+                {new Date(Number(pendingDue) * 1000).toLocaleString()}. Until then your assets and keys are
+                untouched, your account is frozen and its assets and transactions are private to other users.
+                Cancelling restores your previous privacy settings. It is a transaction you pay for yourself.
+              </p>
+              <p className="text-xs text-gray-400 mb-4">
+                Cancellations so far: {cancellations} of {freeCancellations} free. Once an exit has run, burned or transferred assets cannot come back.
+              </p>
+              <button
+                onClick={handleCancelExit}
+                className="bg-white border border-red-300 text-red-600 px-6 py-3 rounded-xl font-bold hover:bg-red-50 transition-all text-sm"
+              >
+                Cancel Exit
+              </button>
+            </div>
+          )
         ) : (
           <>
             <p className="text-gray-600 text-sm mb-6 leading-relaxed">
               The Exit Protocol deactivates your user status. Your cryptographic keys will be destroyed and an erasure proof anchored automatically.
-              It runs after a cancellation window, and you can cancel until then. After it has run, it is irreversible. It is free of charge: you only sign a message, and the platform submits it and pays the network fee.
+              It runs after a cancellation window of {formatDuration(exitWindowSeconds)}, and you can cancel until then. While it is pending your account is frozen and private.
+              After it has run, it is irreversible.{' '}
+              {freeLimitUsed
+                ? `You have cancelled ${cancellations} times, above the ${freeCancellations} free cancellations, so you now submit the exit yourself and pay its network fee.`
+                : `It is free of charge: you only sign a message, and the platform submits it and pays the network fee. You have used ${cancellations} of ${freeCancellations} free cancellations.`}
             </p>
 
             <div className="flex flex-col gap-4">
@@ -448,12 +547,21 @@ export default function SettingsPage() {
                 value={confirmAddress}
                 onChange={(e) => setConfirmAddress(e.target.value)}
               />
-              <button
-                onClick={handleExit}
-                className="bg-red-600 text-white px-6 py-3 rounded-xl font-bold hover:bg-red-700 shadow-md shadow-red-600/10 transition-all text-sm"
-              >
-                Sign and Request Exit (Free)
-              </button>
+              {freeLimitUsed ? (
+                <button
+                  onClick={handleSelfExit}
+                  className="bg-red-600 text-white px-6 py-3 rounded-xl font-bold hover:bg-red-700 shadow-md shadow-red-600/10 transition-all text-sm"
+                >
+                  Request Exit (you pay the network fee)
+                </button>
+              ) : (
+                <button
+                  onClick={handleExit}
+                  className="bg-red-600 text-white px-6 py-3 rounded-xl font-bold hover:bg-red-700 shadow-md shadow-red-600/10 transition-all text-sm"
+                >
+                  Sign and Request Exit (Free)
+                </button>
+              )}
             </div>
           </>
         )}

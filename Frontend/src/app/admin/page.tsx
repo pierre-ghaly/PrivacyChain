@@ -3,6 +3,7 @@ import { Card } from "@/components/card";
 import { useReadContract, useWriteContract, useWatchContractEvent, usePublicClient, useAccount, useSignMessage } from "wagmi";
 import { ASSET_REGISTRY_ADDRESS, ASSET_REGISTRY_ABI, L2_SERVER_URL } from "@/contracts";
 import { getAuthHeader } from "@/lib/l2Auth";
+import { ExitPolicyCard, UpgradeGateCard } from "@/components/platformpolicy";
 import { toast } from "sonner";
 import { useState, useEffect, useCallback } from "react";
 import { keccak256, toHex } from "viem";
@@ -1220,6 +1221,9 @@ export default function AdminPage() {
               </button>
             </div>
           </Card>
+
+          <ExitPolicyCard />
+          <UpgradeGateCard />
         </div>
       )}
 
