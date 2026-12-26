@@ -57,13 +57,7 @@ export async function getAssetDetailL1(assetId: string): Promise<L1AssetDetail> 
   return decodeAssetDetail(raw);
 }
 
-export async function getAllAssetsDetailL1(): Promise<L1AssetDetail[]> {
-  const contract = getContract();
-  const raw: any[] = await (contract as any).getAllAssetsDetail();
-  return raw.map(decodeAssetDetail);
-}
-
-// Whether a specific asset should be visible to a caller with no owner/admin
+// Whether a specific asset should be visible to a caller with no ownership
 // relationship to it — the contract's own AND-logic check (asset.isPublic &&
 // owner's per-user assetsPublic flag), mode-gated on explorerAccessMode.
 // Needed because userConfigs is a private mapping on-chain (no auto-generated

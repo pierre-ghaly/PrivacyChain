@@ -9,6 +9,8 @@
  *
  *   npx tsx scripts/smoke-exit-disposition-rekey.ts
  *
+ * Start the stack with EXIT_WINDOW_SECONDS=0 so that exits execute at once.
+ *
  * Uses Hardhat accounts #6/#7 (untouched by seed.ts and by
  * smoke-transfer-rekey.ts, which uses #4/#5) so this can run back-to-back
  * with that script against the same live stack.
@@ -59,9 +61,8 @@ function extractEvent(iface: ethers.Interface, rcpt: ethers.ContractTransactionR
   return parsed;
 }
 
-// GET /assets/:id is auth-gated (owner or admin) — sign in as admin once and
-// reuse for every such check in this script, since admin can view any asset
-// regardless of current owner.
+// GET /assets/:id is served to the signed owner only (no role reads another
+// user's asset), so each check signs in as whoever owns the asset at that point.
 async function getAuthHeader(signer: ethers.Signer): Promise<string> {
   const address = await signer.getAddress();
   const res = await fetch(`${L2_URL}/auth/nonce?address=${address}`);
@@ -78,7 +79,7 @@ async function main() {
   const carol = await provider.getSigner(6);
   const dave = await provider.getSigner(7);
   console.log(`admin=${await admin.getAddress()} carol=${await carol.getAddress()} dave=${await dave.getAddress()}`);
-  const adminAuth = await getAuthHeader(admin);
+  const daveAuth = await getAuthHeader(dave);
 
   const { address, abi } = loadDeployment();
   const iface = new ethers.Interface(abi);
@@ -101,7 +102,7 @@ async function main() {
   console.log(`  assetId=${assetId} creationTxId=${creationTxId}`);
 
   await waitFor('L2 to derive Kr for creationTxId', async () => {
-    const res = await fetch(`${L2_URL}/keys/${creationTxId}`);
+    const res = await fetch(`${L2_URL}/keys/${creationTxId}`, { headers: l3Headers });
     return res.ok ? true : null;
   });
 
@@ -128,7 +129,7 @@ async function main() {
 
   console.log('\n== Waiting for exit-disposition re-key to complete ==');
   const assetAfterDisposition = await waitFor('asset_txids to repoint at dispositionTxId', async () => {
-    const body = await (await fetch(`${L2_URL}/assets/${assetId}`, { headers: { 'Authorization': adminAuth } })).json() as any;
+    const body = await (await fetch(`${L2_URL}/assets/${assetId}`, { headers: { 'Authorization': daveAuth } })).json() as any;
     return body.asset.txId === dispositionTxId ? body.asset : null;
   });
 

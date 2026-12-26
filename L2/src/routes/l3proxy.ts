@@ -1,7 +1,6 @@
 import { Router } from 'express';
 import type { KeyStore } from '../keyStore';
 import { requireAuth } from '../auth';
-import { isAdminL1 } from '../l1Client';
 import { isUpgradeCurrent, upgradeLockedBody } from '../upgradeGate';
 import { storeData, storeImage, retrieveData, retrieveByTx } from '../l3Client';
 
@@ -61,7 +60,7 @@ export function l3ProxyRouter(keyStore: KeyStore): Router {
     }
     const owner = keyStore.getKeyOwner(txId);
     const isOwner = !!owner && owner === req.authAddress;
-    if (!isOwner && !(await isAdminL1(req.authAddress!))) {
+    if (!isOwner) {
       res.status(403).json({ error: 'Not authorized to read this transaction.' });
       return;
     }

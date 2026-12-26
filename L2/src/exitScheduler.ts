@@ -1,14 +1,14 @@
 import { ethers } from 'ethers';
 import { config } from './config';
-import { getAdminSigner } from './adminSigner';
+import { getServiceSigner } from './serviceSigner';
 import { loadDeployment } from './l1Client';
 
 // An exit waits out its window on L1 and cannot run itself. This loop finalises every scheduled
-// exit once the chain's clock reaches its deadline, signing as the admin. Anyone allowed by the
-// contract (the user, any admin) can finalise as well, so a stopped L2 never blocks an erasure.
+// exit once the chain's clock reaches its deadline, signing with the key service's own account.
+// The user can finalise as well, so a stopped L2 never blocks an erasure.
 // State is rebuilt from the chain at start, so a restart loses nothing.
 export function startExitScheduler(): void {
-  const signer = getAdminSigner();
+  const signer = getServiceSigner();
   const { address, abi } = loadDeployment();
   const contract = new ethers.Contract(address, abi, signer) as any;
   const pending = new Set<string>();

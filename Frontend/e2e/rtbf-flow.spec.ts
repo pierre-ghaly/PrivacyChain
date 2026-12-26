@@ -2,7 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { installMockWallet } from './mock-wallet';
 
 // Hardhat's deterministic default accounts (same on every fresh `npm run dev`).
-const ADMIN = '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266'; // account #0 — systemAddress / ADMIN_ROLE
+const ADMIN = '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266'; // account #0 — deployer, administrator and systemAddress
 const NEW_USER = '0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc'; // account #4 — left unregistered by seed.ts
 
 async function connectWallet(page: Page) {
@@ -25,7 +25,7 @@ function rowWithButton(page: Page, text: string, buttonName: string) {
 // Walks the full RTBF demonstration sequence through the real
 // UI: register (with off-chain PII) -> admin approval -> create an asset
 // (with off-chain metadata) -> admin approval -> confirm L3 metadata is
-// readable via the explorer -> request erasure -> confirm L2 anchors the
+// readable by its owner -> request erasure -> confirm L2 anchors the
 // erasure proof automatically. Two browser contexts stand in for the two
 // personas (a regular user and the admin) since each needs its own wallet.
 //
@@ -88,12 +88,11 @@ test('register, approve, create asset, and erase — full RTBF sequence', async 
     });
   });
 
-  await test.step('explorer surfaces the L3-stored metadata', async () => {
-    await adminPage.getByRole('link', { name: 'Explorer' }).click();
-    await adminPage.getByPlaceholder(/Search global ledger/).fill(assetName);
-    await rowWithButton(adminPage, assetName, 'View Details').getByRole('button', { name: 'View Details' }).click();
-    await expect(adminPage.getByText(assetDescription)).toBeVisible({ timeout: 15_000 });
-    await adminPage.getByRole('button', { name: /Close Explorer Panel/ }).click();
+  await test.step('the owner reads the L3-stored metadata', async () => {
+    await userPage.getByRole('link', { name: 'My Assets' }).first().click();
+    await rowWithButton(userPage, assetName, 'View Details').getByRole('button', { name: 'View Details' }).click();
+    await expect(userPage.getByText(assetDescription)).toBeVisible({ timeout: 15_000 });
+    await userPage.getByRole('button', { name: 'Back to list' }).click();
   });
 
   await test.step('user requests RTBF exit', async () => {

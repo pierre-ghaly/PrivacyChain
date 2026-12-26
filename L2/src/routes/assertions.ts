@@ -15,7 +15,8 @@ export function assertionsRouter(keyStore: KeyStore): Router {
 
   // GET /assertions?assetId=
   //   admin, no assetId  -> the review queue (PENDING, oldest first)
-  //   admin, with assetId -> every assertion for that asset, any status
+  //   admin, with assetId -> the pending assertions of that asset. Once decided, an
+  //                          assertion is readable only by the submitter and the counterparty.
   //   non-admin           -> only rows where the caller is submittedBy or
   //                          counterparty (optionally further filtered by assetId)
   // Each row enriched with its decrypted L3 content — this is what closes
@@ -29,7 +30,8 @@ export function assertionsRouter(keyStore: KeyStore): Router {
 
     let rows;
     if (isAdmin) {
-      rows = assetId ? keyStore.listAssertionsForAsset(assetId) : keyStore.listPendingAssertions();
+      rows = keyStore.listPendingAssertions();
+      if (assetId) rows = rows.filter(r => r.assetId === assetId);
     } else {
       rows = keyStore.listAssertionsForUser(req.authAddress!);
       if (assetId) rows = rows.filter(r => r.assetId === assetId);

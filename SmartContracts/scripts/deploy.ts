@@ -11,6 +11,8 @@ import * as path from "path";
  * no ABI drift).
  *
  * Environment variables:
+ *   SERVICE_ADDRESS (optional on a local node) — the account of the key service, which
+ *                   receives the service role. Defaults to Hardhat account 18.
  *   SYSTEM_ADDRESS  (optional) — overrides the canonical system address.
  *                   Defaults to the deployer if not set.
  *   UPGRADE_DELAY_SECONDS (optional) — minimum time between announcing and
@@ -45,6 +47,14 @@ async function main() {
   const proxyAddress = await assetRegistry.getAddress();
   console.log("AssetRegistry Proxy:", proxyAddress);
 
+  // The key service signs with its own account, which carries the service role and no governance power.
+  // On a local node that is Hardhat account 18. Elsewhere SERVICE_ADDRESS must be given.
+  const localService = (await ethers.getSigners())[18]?.address;
+  const serviceAddress = process.env.SERVICE_ADDRESS ?? localService;
+  if (!serviceAddress) throw new Error("SERVICE_ADDRESS is required on this network");
+  await (await assetRegistry.grantRole(await assetRegistry.SERVICE_ROLE(), serviceAddress)).wait();
+  console.log("Service account:   ", serviceAddress);
+
   // From here on only the gate can upgrade the proxy, after a public announcement and a delay.
   const upgradeDelay = Number(process.env.UPGRADE_DELAY_SECONDS ?? 2 * 24 * 3600);
   const Gate = await ethers.getContractFactory("UpgradeGate");
@@ -77,6 +87,7 @@ async function main() {
     chainId,
     deployer: deployer.address,
     systemAddress,
+    serviceAddress,
     deployedAt: new Date().toISOString(),
     contracts: {
       AssetRegistry: {

@@ -31,8 +31,8 @@ const account = (i: number) =>
 const registryFor = (w: ethers.Signer) =>
   new ethers.Contract(deployment.contracts.AssetRegistry.address, deployment.contracts.AssetRegistry.abi, w);
 
-// Account 0 is the deployer and the account the key service uses for its own transactions.
-// The scenario's administrator is a separate account holding the same role, so the two never share a nonce.
+// Account 0 is the deployer. The key service signs with account 18, which holds the service role.
+// The scenario's administrator is a separate account holding the administrator role only.
 const deployer = account(0);
 const admin = account(19);
 const alice = account(1), bob = account(2), carol = account(3);
@@ -191,11 +191,41 @@ async function main() {
   const assetId = eventArg(aliceReg, created, "AssetCreated", "assetId").toString();
   const assetTx0 = eventArg(aliceReg, created, "AssetCreated", "transactionId").toString();
   await mined("Admin", `approveAsset(${assetId})`, adminReg.approveAsset(assetId));
-  await store(A, assetTx0, "ASSET_METADATA", { name: "Plot-0042", description: "Agricultural plot, 1.2 hectares", registry: "Example land registry" });
+  const metadataCid = await store(A, assetTx0, "ASSET_METADATA", { name: "Plot-0042", description: "Agricultural plot, 1.2 hectares", registry: "Example land registry" });
   const mine = await read(A, assetTx0, "ASSET_METADATA");
   say(`Alice reads her asset: HTTP ${mine.status}, real name "${mine.body?.data?.name}"`);
   const carolTry = await read(C, assetTx0, "ASSET_METADATA");
   say(`Carol asks for the same data: HTTP ${carolTry.status}`);
+
+  // The administrator holds a role but no key. Each request below is one that the role used to allow.
+  const D = await login(admin);
+  const adminAsk = async (route: string) => (await fetch(`${L2}${route}`, { headers: D })).status;
+  const adminRead = {
+    retrieveByCid: await adminAsk(`/l3/retrieve/${metadataCid}?txId=${assetTx0}`),
+    assetDetail: await adminAsk(`/assets/${assetId}`),
+    assetList: await adminAsk("/assets"),
+    personalData: await adminAsk(`/l3/data/${aliceRegTx}?dataType=USER_PII`),
+  };
+  say(`The administrator asks the key service for Alice's asset data by transaction: HTTP ${adminRead.retrieveByCid}`);
+  say(`The administrator asks for the asset's details: HTTP ${adminRead.assetDetail}`);
+  say(`The administrator asks for every asset at once: HTTP ${adminRead.assetList}`);
+  say(`The administrator asks for Alice's personal data: HTTP ${adminRead.personalData}`);
+  const refused = async (call: () => Promise<unknown>) => { try { await call(); return false; } catch { return true; } };
+  const adminLedger = {
+    exitRefused: await refused(() => adminReg.exitUser.staticCall(alice.address, 0, "0x")),
+    attestationRefused: await refused(() => adminReg.recordErasureProof.staticCall(alice.address, ethers.keccak256("0x01"), 1)),
+    assetListRefused: await refused(() => adminReg.getUserAssets.staticCall(alice.address)),
+  };
+  say(`On the ledger the administrator is refused an exit, an erasure attestation and Alice's asset list: ${JSON.stringify(adminLedger)}`);
+  const serviceAddr = deployment.serviceAddress as string;
+  const SERVICE_ROLE = ethers.id("SERVICE_ROLE");
+  const roles = {
+    administratorHoldsServiceRole: await adminReg.hasRole(SERVICE_ROLE, admin.address),
+    keyServiceHoldsServiceRole: await adminReg.hasRole(SERVICE_ROLE, serviceAddr),
+    keyServiceHoldsAdminRole: await adminReg.hasRole(ethers.id("ADMIN_ROLE"), serviceAddr),
+  };
+  say(`Roles: ${JSON.stringify(roles)}`);
+  facts.administrator = { l2: adminRead, ledger: adminLedger, roles };
   facts.assetId = assetId;
   facts.assetTxIdAlice = assetTx0;
   facts.aliceReadStatus = mine.status;
@@ -318,10 +348,12 @@ async function main() {
   const carolAfter = await historyAs(carol, assetId);
   const bobAfterView = await historyAs(bob, assetId);
   const adminView = await historyAs(admin, assetId);
+  const aliceView = await historyAs(alice, assetId);
   printHistory("Carol sees (the departed account is private):", carolAfter);
+  printHistory("Alice sees (she is a party to both records):", aliceView);
   printHistory("Bob sees (he is a party to record 1 only):", bobAfterView);
-  printHistory("The administrator sees:", adminView);
-  facts.provenance = { carol: carolAfter, bob: bobAfterView, admin: adminView };
+  printHistory("The administrator sees (as any third party):", adminView);
+  facts.provenance = { carol: carolAfter, bob: bobAfterView, alice: aliceView, admin: adminView };
 
   const out = path.resolve(__dirname, "..", "benchmark", "results", "scenario.json");
   fs.mkdirSync(path.dirname(out), { recursive: true });

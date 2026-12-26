@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { config } from '../config';
 import type { KeyStore } from '../keyStore';
-import { getAssetDetailL1, getAllAssetsDetailL1, isAdminL1, isAssetPubliclyVisibleL1, type L1AssetDetail } from '../l1Client';
+import { getAssetDetailL1, isAssetPubliclyVisibleL1, type L1AssetDetail } from '../l1Client';
 import { requireAuth } from '../auth';
 import { isUpgradeCurrent } from '../upgradeGate';
 
@@ -74,7 +74,7 @@ export function assetsRouter(keyStore: KeyStore): Router {
   // — a publicly-visible asset (isAssetPubliclyVisibleL1, the same AND-logic
   // check the contract itself exposes) is served to anyone, including a
   // fully disconnected caller with no signed session at all. Anything not
-  // publicly visible falls through to the normal signed owner-or-admin check.
+  // publicly visible falls through to the signed owner check. No role reads another user's asset.
   router.get('/:assetId', async (req, res) => {
     // req.params is over-broadly typed as string | string[] once a
     // middleware arg is added before the handler — a @types/express v5 vs
@@ -106,7 +106,7 @@ export function assetsRouter(keyStore: KeyStore): Router {
 
     requireAuth(req, res, async () => {
       const isOwner = l1.owner.toLowerCase() === req.authAddress;
-      if (!isOwner && !(await isAdminL1(req.authAddress!))) {
+      if (!isOwner) {
         res.status(403).json({ error: 'Not authorized to view this asset.' });
         return;
       }
@@ -114,27 +114,6 @@ export function assetsRouter(keyStore: KeyStore): Router {
       const asset = await buildFullAsset(l1, keyStore);
       res.json({ ok: true, asset });
     });
-  });
-
-  // GET /assets
-  // Returns full asset objects for ALL non-burned assets. Admin-only — this
-  // returns decrypted L3 content for every user's assets in one call.
-  router.get('/', requireAuth, async (req, res) => {
-    if (!(await isAdminL1(req.authAddress!))) {
-      res.status(403).json({ error: 'Admin role required.' });
-      return;
-    }
-
-    let allL1: L1AssetDetail[];
-    try {
-      allL1 = await getAllAssetsDetailL1();
-    } catch (err: any) {
-      res.status(502).json({ error: 'Failed to fetch assets from L1.', detail: err?.message });
-      return;
-    }
-
-    const assets = await Promise.all(allL1.map(l1 => buildFullAsset(l1, keyStore)));
-    res.json({ ok: true, count: assets.length, assets });
   });
 
   return router;

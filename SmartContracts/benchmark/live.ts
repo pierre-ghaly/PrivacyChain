@@ -33,12 +33,15 @@ provider.pollingInterval = 10;
 
 const wallet = (i: number) =>
   ethers.HDNodeWallet.fromMnemonic(ethers.Mnemonic.fromPhrase(MNEMONIC), `m/44'/60'/0'/0/${i}`).connect(provider);
-// Account 0 is the deployer and the key L2 signs recordErasureProof with. The
-// harness uses its own admin so the two never race on one account's nonce.
+// Account 0 is the deployer. The harness uses its own administrator and its own service account, so
+// they never race with the accounts that the key service signs with.
 const deployer = wallet(0);
 const admin = wallet(19);
+// Carries out exits in the harness. L2 signs with account 18, so the two never race on a nonce.
+const service = wallet(17);
 const registryFor = (w: ethers.Signer) => new ethers.Contract(deployment.contracts.AssetRegistry.address, deployment.contracts.AssetRegistry.abi, w);
 const adminRegistry = registryFor(admin);
+const serviceRegistry = registryFor(service);
 
 const now = () => performance.now();
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
@@ -80,7 +83,7 @@ function eventArg(reg: ethers.Contract, receipt: ethers.TransactionReceipt, name
   throw new Error(`event ${name} not found`);
 }
 
-let nextWallet = 1; // wallet 19 is the harness admin, so users stop at 18 and continue from 20
+let nextWallet = 1; // wallets 17 to 19 are the harness service account, the key service and the harness admin, so users stop at 16 and continue from 20
 interface User { w: ethers.HDNodeWallet; reg: ethers.Contract; headers: Record<string, string> }
 
 async function login(w: ethers.HDNodeWallet): Promise<Record<string, string>> {
@@ -92,7 +95,7 @@ async function login(w: ethers.HDNodeWallet): Promise<Record<string, string>> {
 // Funds, registers and approves a fresh user. Returns key-derivation latency
 // for the registration transaction (receipt -> Kr retrievable from L2).
 async function newUser(): Promise<{ user: User; keyMs: number }> {
-  const take = () => { if (nextWallet === 19) nextWallet = 20; return wallet(nextWallet++); };
+  const take = () => { if (nextWallet >= 17 && nextWallet <= 19) nextWallet = 20; return wallet(nextWallet++); };
   let w = take();
   while ((await adminRegistry.users(w.address)).isRegistered) w = take();
   await mined(admin.sendTransaction({ to: w.address, value: ethers.parseEther("5") }));
@@ -308,10 +311,16 @@ const scenarios: Record<string, () => Promise<void>> = {
       await pollUntil(async () => (await retrieve(to, txId)).status === 200);
       return txId;
     };
-    const flags = async (assetId: string) =>
-      (await adminRegistry.getAssetHistory(assetId)).chain.map((r: any) => r.keyDestroyed as boolean);
-    const linked = async (assetId: string) => {
-      const chain = (await adminRegistry.getAssetHistory(assetId)).chain;
+    // A departed holder's account is private, so a third party gets that holder's records blanked. Each record is
+    // therefore read by one of its own parties, the holder named in the list at the same position.
+    const chainOf = async (assetId: string, holders: User[]) => {
+      const chain: any[] = [];
+      for (let i = 0; i < holders.length; i++) chain.push((await holders[i].reg.getAssetHistory(assetId)).chain[i]);
+      return chain;
+    };
+    const flags = async (assetId: string, holders: User[]) => (await chainOf(assetId, holders)).map((r: any) => r.keyDestroyed as boolean);
+    const linked = async (assetId: string, holders: User[]) => {
+      const chain = await chainOf(assetId, holders);
       return chain.every((r: any, i: number) => i === 0 || chain[i - 1].to === r.from);
     };
 
@@ -323,7 +332,7 @@ const scenarios: Record<string, () => Promise<void>> = {
     const oneTx = await handOver(p, q, one.assetId);
     await leave(p);
     const oneHopRead = (await retrieve(q, oneTx)).status;
-    const oneHopFlags = await flags(one.assetId);
+    const oneHopFlags = await flags(one.assetId, [p, q]);
 
     // Several hops: A -> B -> C -> D, then B leaves, then A, then D.
     const [a, b, c, d] = [(await newUser()).user, (await newUser()).user, (await newUser()).user, (await newUser()).user];
@@ -332,14 +341,14 @@ const scenarios: Record<string, () => Promise<void>> = {
     await handOver(a, b, asset.assetId);
     await handOver(b, c, asset.assetId);
     const last = await handOver(c, d, asset.assetId);
-    const before = await flags(asset.assetId);
+    const before = await flags(asset.assetId, [a, b, c, d]);
     await leave(b);
     await leave(a);
-    const afterMiddle = await flags(asset.assetId);
+    const afterMiddle = await flags(asset.assetId, [a, b, c, d]);
     const ownerStillReads = (await retrieve(d, last)).status;
-    const intact = await linked(asset.assetId);
+    const intact = await linked(asset.assetId, [a, b, c, d]);
     await leave(d);
-    const afterOwner = await flags(asset.assetId);
+    const afterOwner = await flags(asset.assetId, [a, b, c, d, d]);
     const ownerErased = (await retrieve(d, last)).status;
 
     checks.push({ name: "one hop: the buyer keeps reading after the seller exits", value: oneHopRead === 200 });
@@ -348,6 +357,52 @@ const scenarios: Record<string, () => Promise<void>> = {
     checks.push({ name: "several hops: exits of the first and a middle owner mark exactly their own records", value: JSON.stringify(afterMiddle) === JSON.stringify([true, true, false, false]) });
     checks.push({ name: "several hops: the current owner still reads, and the chain links are intact", value: ownerStillReads === 200 && intact });
     checks.push({ name: "several hops: the current owner's own exit erases their data, marks their record and appends the burn as the last record", value: ownerErased === 410 && JSON.stringify(afterOwner) === JSON.stringify([true, true, false, true, true]) });
+  },
+
+  // What the administrator and the key service's own account can and cannot do. The administrator holds a role and no key.
+  async roles() {
+    const { user: owner } = await newUser();
+    const { user: buyer } = await newUser();
+    const asset = await newAsset(owner);
+    const stored = await fetch(`${L2}/l3/store`, {
+      method: "POST", headers: owner.headers,
+      body: JSON.stringify({ txId: asset.txId, dataType: "ASSET_METADATA", data: payload(kb(1)) }),
+    });
+    const cid = ((await stored.json()) as { cid: string }).cid;
+    const adminHeaders = await login(admin);
+    const status = async (route: string) => (await fetch(`${L2}${route}`, { headers: adminHeaders })).status;
+    checks.push({ name: "roles: the administrator cannot read an owner's data through the key service", value: (await status(`/l3/retrieve/${cid}?txId=${asset.txId}`)) === 403 && (await status(`/l3/data/${asset.txId}?dataType=ASSET_METADATA`)) === 403 });
+    checks.push({ name: "roles: the administrator gets no detail of a private asset and no list of assets", value: (await status(`/assets/${asset.assetId}`)) === 403 && (await status("/assets")) === 404 });
+    const refused = async (call: Promise<unknown>) => { try { await call; return false; } catch { return true; } };
+    checks.push({ name: "roles: the administrator cannot read another user's asset list", value: await refused(adminRegistry.getUserAssets.staticCall(owner.w.address)) });
+    await mined(owner.reg.setRecordHidden(asset.assetId, 0, true));
+    const adminRecord = (await adminRegistry.getAssetHistory(asset.assetId)).chain[0];
+    const ownerRecord = (await owner.reg.getAssetHistory(asset.assetId)).chain[0];
+    checks.push({ name: "roles: a hidden record is blanked for the administrator and full for its party", value: adminRecord.to === ethers.ZeroAddress && adminRecord.hidden && ownerRecord.to === owner.w.address });
+    await mined(owner.reg.setVisibility(true, false));
+    checks.push({ name: "roles: the administrator gets no transaction list of an account that made its transactions private", value: (await adminRegistry.getUserTransactions(owner.w.address)).length === 0 });
+    await mined(owner.reg.setVisibility(true, true));
+    checks.push({ name: "roles: the administrator has no exit function and the attestation is not its to record", value: (await refused(adminRegistry.exitUser.staticCall(owner.w.address, 0, "0x"))) && (await refused(adminRegistry.recordErasureProof.staticCall(owner.w.address, ethers.keccak256("0x01"), 1))) });
+    checks.push({ name: "roles: the service account cannot approve, reject or set a policy", value: (await refused(serviceRegistry.approveUser.staticCall(buyer.w.address))) && (await refused(serviceRegistry.rejectAsset.staticCall(asset.assetId))) && (await refused(serviceRegistry.setExitPolicy.staticCall(0, 3))) });
+    await mined(owner.reg.setAssetVisibility(asset.assetId, true));
+    const sold = await mined(owner.reg.transferAsset(asset.assetId, buyer.w.address));
+    checks.push({ name: "roles: the explorer flag of an asset returns to private when it is transferred", value: (await adminRegistry.getAssetDetail(asset.assetId)).isPublic === false && !!sold });
+    // A valuation put up for review is readable to the administrator while it is pending and no longer after the decision.
+    const buyerAsset = await newAsset(buyer);
+    const requested = await mined(buyer.reg.requestFinancialAssertion(buyerAsset.assetId, ethers.ZeroAddress));
+    const assertionTx = eventArg(buyer.reg, requested, "FinancialAssertionRequested", "transactionId").toString();
+    await pollUntil(keyAvailable(assertionTx));
+    const put = await fetch(`${L2}/l3/store`, {
+      method: "POST", headers: buyer.headers,
+      body: JSON.stringify({ txId: assertionTx, dataType: "VALUATION", data: { value: 100, currencyCode: "USD", entity: "Bench" } }),
+    });
+    const queue = async (headers: Record<string, string>) => ((await (await fetch(`${L2}/assertions`, { headers })).json()) as any).assertions as any[];
+    await pollUntil(async () => (await queue(adminHeaders)).some(r => r.txId === assertionTx));
+    const pending = (await queue(adminHeaders)).find(r => r.txId === assertionTx);
+    await mined(adminRegistry.decideFinancialAssertion(assertionTx, true));
+    await pollUntil(async () => !(await queue(adminHeaders)).some(r => r.txId === assertionTx));
+    const owners = (await queue(buyer.headers)).find(r => r.txId === assertionTx);
+    checks.push({ name: "roles: a valuation under review is readable to the administrator, and after the decision only to its submitter", value: put.ok && pending?.data?.value === 100 && owners?.data?.value === 100 });
   },
 
   // After a BUSINESS upgrade L2 must stop serving a user's data until that user approves. Moves chain time by the gate's delay.
@@ -391,7 +446,7 @@ const scenarios: Record<string, () => Promise<void>> = {
     {
       const { user: active } = await newUser();
       let refused = false;
-      try { await adminRegistry.exitUser.staticCall(active.w.address, 0, "0x"); } catch { refused = true; }
+      try { await serviceRegistry.exitUser.staticCall(active.w.address, 0, "0x"); } catch { refused = true; }
       checks.push({ name: "platform cannot exit an active user without a signature", value: refused });
     }
     for (const [policy, n, mode] of matrix) {
@@ -414,7 +469,7 @@ const scenarios: Record<string, () => Promise<void>> = {
         }
         const t0 = now();
         if (mode === "self-service") await mined(user.reg.requestExit());
-        else if (mode === "inactivity") await mined(adminRegistry.exitUser(user.w.address, 0, "0x"));
+        else if (mode === "inactivity") await mined(serviceRegistry.exitUser(user.w.address, 0, "0x"));
         else await signedExit(user);
         await pollUntil(async () => (await adminRegistry.getErasureProof(user.w.address)) !== ethers.ZeroHash, 60000);
         proof.push(now() - t0);
@@ -552,6 +607,10 @@ async function main() {
   const ADMIN_ROLE = ethers.id("ADMIN_ROLE");
   if (!(await adminRegistry.hasRole(ADMIN_ROLE, admin.address))) {
     await mined(registryFor(deployer).grantRole(ADMIN_ROLE, admin.address));
+  }
+  const SERVICE_ROLE = ethers.id("SERVICE_ROLE");
+  if (!(await adminRegistry.hasRole(SERVICE_ROLE, service.address))) {
+    await mined(registryFor(deployer).grantRole(SERVICE_ROLE, service.address));
   }
   for (const [name, fn] of Object.entries(scenarios)) {
     if (only && !name.includes(only)) continue;

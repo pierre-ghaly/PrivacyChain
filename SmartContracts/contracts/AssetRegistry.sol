@@ -38,10 +38,10 @@ interface IUpgradeGate {
  *
  * ## RTBF Exit Flow
  *
- *   1. An exit is authorised in one of three ways: the user calls `requestExit()` themselves, the user signs an off-chain request that the platform submits through `exitUser()`, or the platform calls `exitUser()` for a user whose inactivity is provable on-chain. There is no unconditional admin exit.
+ *   1. An exit is authorised in one of three ways: the user calls `requestExit()` themselves, the user signs an off-chain request that the platform submits through `exitUser()`, or the platform (through the key service's own role) calls `exitUser()` for a user whose inactivity is provable on-chain. There is no unconditional admin exit.
  *   2. Assets are dispositioned per the user's InactivePolicy. TRANSFER_TO_SYSTEM/TRANSFER_TO_USER derive a fresh transactionId for the new holder (same as a voluntary transfer) and L2 re-keys that asset's L3 data to them; BURN derives no transactionId and the asset's data is destroyed along with the rest.
  *   3. `KeyDestructionRequested` is emitted with all of the user's transaction IDs, plus the disposition transactionId/new-owner pairs above. L2 re-keys the disposed-but-transferred assets first, then destroys every Kr still bound to the exiting user, rendering their un-transferred encrypted data in L3 permanently inaccessible.
- *   4. L2 generates a ZKP proof of key destruction and calls `recordErasureProof()`, which stores the proof hash on-chain for audit.
+ *   4. L2 computes a hash attestation of key destruction and calls `recordErasureProof()`, which stores the proof hash on-chain for audit.
  *
  * @dev UUPS-upgradeable.  Storage layout must remain append-only across versions.
  */
@@ -53,6 +53,8 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
     using FinancialAssertionLib for FinancialAssertionLib.Registry;
 
     bytes32 public constant ADMIN_ROLE = keccak256("ADMIN_ROLE");
+    // The key service's own account. It carries out exits and records the erasure attestation, and holds no governance power.
+    bytes32 public constant SERVICE_ROLE = keccak256("SERVICE_ROLE");
 
     uint256 public constant DEFAULT_INACTIVITY_PERIOD = 365 days;
     uint256 public constant MIN_INACTIVITY_PERIOD = 30 days;
@@ -89,7 +91,7 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
         uint256 timestamp;
         AssetLib.EventType eventType;
         bool keyDestroyed; // true = L2 key is gone, L3 data permanently inaccessible
-        bool hidden; // true = hidden from third parties. They see from/to/transactionId blanked, the two parties and the admin see the data and this flag
+        bool hidden; // true = hidden from third parties. They see from/to/transactionId blanked, the two parties see the data and this flag
     }
 
     struct AssetHistory {
@@ -500,7 +502,7 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
      */
     function exitUser(address _user, uint256 _deadline, bytes calldata _signature)
         external
-        onlyRole(ADMIN_ROLE)
+        onlyRole(SERVICE_ROLE)
     {
         _requireExitable(_user);
         ExitBasis basis = _authorizeExit(_user, _deadline, _signature);
@@ -527,10 +529,10 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
         emit ExitScheduled(_user, block.timestamp + window, _basis);
     }
 
-    /// @notice Executes a scheduled exit once its window has elapsed. Only the user or an admin (L2 runs
-    ///         with an admin key) can call it, so the user can always finish their own exit.
+    /// @notice Executes a scheduled exit once its window has elapsed. Only the user or the key service can call it,
+    ///         so the user can always finish their own exit.
     function finalizeExit(address _user) external {
-        require(msg.sender == _user || hasRole(ADMIN_ROLE, msg.sender), "Not authorised to finalize");
+        require(msg.sender == _user || hasRole(SERVICE_ROLE, msg.sender), "Not authorised to finalize");
         Activity storage a = _activity[_user];
         require(a.exitDue != 0, "No exit pending");
         require(block.timestamp >= a.exitDue, "Exit window has not elapsed");
@@ -669,7 +671,7 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
     }
 
     /**
-     * @notice L2 callback: record the ZKP destruction proof on-chain for audit.
+     * @notice L2 callback: record the key-destruction attestation on-chain for audit.
      *         Called after Layer 2 destroys reference keys and generates the proof.
      * @param _proofTimestamp The exact timestamp L2 hashed into _proofHash
      *        (proofHash = SHA-256(user | sortedTxIds | _proofTimestamp)) — this
@@ -677,7 +679,7 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
      *        not block.timestamp, so it must be stored/emitted explicitly or
      *        the proof can never be independently recomputed after the fact.
      */
-    function recordErasureProof(address _user, bytes32 _proofHash, uint256 _proofTimestamp) external onlyRole(ADMIN_ROLE) {
+    function recordErasureProof(address _user, bytes32 _proofHash, uint256 _proofTimestamp) external onlyRole(SERVICE_ROLE) {
         require(users[_user].isRegistered, "User not registered");
         require(!users[_user].isActive, "User must be deactivated before proof recording");
         require(!_exitStore.hasProof(_user), "Erasure proof already recorded");
@@ -726,7 +728,7 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
     }
 
     function getUserAssets(address _user) external view returns (AssetInfo[] memory) {
-        require(msg.sender == _user || hasRole(ADMIN_ROLE, msg.sender), "Not authorized");
+        require(msg.sender == _user, "Not authorized");
         uint256[] memory ids = _assets.getUserAssets(_user);
         AssetInfo[] memory result = new AssetInfo[](ids.length);
         for (uint256 i = 0; i < ids.length; i++) {
@@ -841,7 +843,7 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
      *         Combines getUserAssets + getAssetDetail into a single call.
      */
     function getUserAssetsDetail(address _user) external view returns (AssetDetail[] memory) {
-        require(msg.sender == _user || hasRole(ADMIN_ROLE, msg.sender), "Not authorized");
+        require(msg.sender == _user, "Not authorized");
         uint256[] memory ids = _assets.getUserAssets(_user);
         AssetDetail[] memory result = new AssetDetail[](ids.length);
         for (uint256 i = 0; i < ids.length; i++) {
@@ -852,7 +854,7 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
 
     /// @notice A user's transaction IDs. Returns an empty list to a third party when the user set transactionsPublic to false.
     function getUserTransactions(address _user) external view returns (uint256[] memory) {
-        if (msg.sender != _user && !hasRole(ADMIN_ROLE, msg.sender) && !_isTransactionsPublic(_user)) {
+        if (msg.sender != _user && !_isTransactionsPublic(_user)) {
             return new uint256[](0);
         }
         return _transactions.getUserTransactions(_user);
@@ -862,7 +864,7 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
      * @notice Hide (or show again) one record of an asset's ownership history.
      *         Either party to the record may hide it, and it stays hidden
      *         while any party wants it hidden. Hidden records are blanked for
-     *         everyone except the two parties and the admin. This is a
+     *         everyone except the two parties, the administrator included. This is a
      *         display control: the underlying events remain readable in the
      *         chain's logs, so nothing sensitive may be put in them.
      */
@@ -986,7 +988,6 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
         OwnershipRecord[] memory chain = new OwnershipRecord[](history.length);
         address[] memory seenOwners = new address[](history.length);
         uint256 uniqueCount = 0;
-        bool viewerIsAdmin = hasRole(ADMIN_ROLE, msg.sender);
 
         for (uint256 i = 0; i < history.length; i++) {
             AssetLib.OwnershipEvent memory ev = history[i];
@@ -1004,7 +1005,7 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
             }
 
             bool hiddenFromOthers = _isRecordHidden(_assetId, i, ev);
-            if (hiddenFromOthers && !viewerIsAdmin && msg.sender != ev.from && msg.sender != ev.to) {
+            if (hiddenFromOthers && msg.sender != ev.from && msg.sender != ev.to) {
                 chain[i] = OwnershipRecord({
                     from: address(0),
                     to: address(0),

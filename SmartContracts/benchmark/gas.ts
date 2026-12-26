@@ -133,7 +133,7 @@ const scenarios: Record<string, Scenario> = {
           { ExitRequest: [{ name: "user", type: "address" }, { name: "deadline", type: "uint256" }, { name: "nonce", type: "uint256" }] },
           { user: user.address, deadline, nonce: 0n },
         );
-        const gas = await gasOf(sys.registry.connect(sys.admin).exitUser(user.address, deadline, sig));
+        const gas = await gasOf(sys.registry.connect(sys.service).exitUser(user.address, deadline, sig));
         return { group: "exit/signed (platform-paid, BURN)", label: `exitUser, ${n} assets`, n, gas };
       }));
     }
@@ -144,7 +144,7 @@ const scenarios: Record<string, Scenario> = {
         await giveAssets(sys, user, n);
         await network.provider.send("evm_increaseTime", [366 * 24 * 3600]);
         await network.provider.send("evm_mine");
-        const gas = await gasOf(sys.registry.connect(sys.admin).exitUser(user.address, 0, "0x"));
+        const gas = await gasOf(sys.registry.connect(sys.service).exitUser(user.address, 0, "0x"));
         return { group: "exit/inactivity (platform-paid, BURN)", label: `exitUser (inactivity proof), ${n} assets`, n, gas };
       }));
     }
@@ -162,7 +162,7 @@ const scenarios: Record<string, Scenario> = {
         const schedule = await gasOf(sys.registry.connect(user).requestExit());
         await network.provider.send("evm_increaseTime", [10 * 24 * 3600]);
         await network.provider.send("evm_mine");
-        const finalize = await gasOf(sys.registry.connect(sys.admin).finalizeExit(user.address));
+        const finalize = await gasOf(sys.registry.connect(sys.service).finalizeExit(user.address));
         return { group: "exit/window", label: `requestExit (schedule), then finalizeExit (BURN), ${n} assets`, n, gas: finalize, note: `schedule ${schedule}, finalize ${finalize}` };
       }));
     }
@@ -184,10 +184,10 @@ const scenarios: Record<string, Scenario> = {
             signedTypes,
             { user: user.address, deadline, nonce: 0n },
           );
-          const schedule = await gasOf(sys.registry.connect(sys.admin).exitUser(user.address, deadline, sig));
+          const schedule = await gasOf(sys.registry.connect(sys.service).exitUser(user.address, deadline, sig));
           await network.provider.send("evm_increaseTime", [10 * 24 * 3600]);
           await network.provider.send("evm_mine");
-          const finalize = await gasOf(sys.registry.connect(sys.admin).finalizeExit(user.address));
+          const finalize = await gasOf(sys.registry.connect(sys.service).finalizeExit(user.address));
           return { group: `exit/window/${policy.name}`, label: `finalizeExit, ${n} assets`, n, gas: finalize, note: `signed schedule ${schedule}` };
         }));
       }
@@ -203,7 +203,7 @@ const scenarios: Record<string, Scenario> = {
       const user = sys.users[0];
       await onboard(sys, user);
       await sys.registry.connect(user).requestExit();
-      const gas = await gasOf(sys.registry.connect(sys.admin).recordErasureProof(user.address, ethers.keccak256("0x01"), 1));
+      const gas = await gasOf(sys.registry.connect(sys.service).recordErasureProof(user.address, ethers.keccak256("0x01"), 1));
       return { group: "exit", label: "recordErasureProof", gas };
     }));
     return rows;

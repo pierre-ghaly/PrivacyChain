@@ -1,5 +1,5 @@
 import { ethers } from 'ethers';
-import { getAdminSigner, sendAsAdmin } from './adminSigner';
+import { getServiceSigner, sendAsService } from './serviceSigner';
 import { loadDeployment } from './l1Client';
 
 const EXIT_TYPES = {
@@ -37,7 +37,7 @@ async function isValidUserSignature(
   }
 }
 
-// Submits a user's signed ExitRequest to the contract (exitUser) as the admin. This starts the
+// Submits a user's signed ExitRequest to the contract (exitUser) as the key service. This starts the
 // exit window, and the exit itself runs when the window ends (see exitScheduler.ts). The user
 // pays nothing: the signature is the authorisation, the platform pays the gas.
 // The signature is checked here first so an invalid request never costs a
@@ -47,7 +47,7 @@ export async function submitSignedExit(user: string, deadline: string, signature
   if (!/^\d+$/.test(deadline)) throw new SignedExitError('deadline must be a unix timestamp in seconds.');
   if (!ethers.isHexString(signature) || signature.length <= 2) throw new SignedExitError('signature must be a non-empty hex string.');
 
-  const signer = getAdminSigner();
+  const signer = getServiceSigner();
   const { address, abi } = loadDeployment();
   const { chainId } = await signer.provider!.getNetwork();
   const domain = { name: 'PrivacyChain AssetRegistry', version: '1', chainId, verifyingContract: address };
@@ -60,7 +60,25 @@ export async function submitSignedExit(user: string, deadline: string, signature
   }
 
   try {
-    const tx = await sendAsAdmin<ethers.ContractTransactionResponse>(() => (contract as any).exitUser(user, deadline, signature));
+    const tx = await sendAsService<ethers.ContractTransactionResponse>(() => (contract as any).exitUser(user, deadline, signature));
+    await tx.wait();
+    return tx.hash;
+  } catch (err: any) {
+    signer.reset();
+    throw new SignedExitError(err?.reason ?? err?.shortMessage ?? err?.message ?? 'Exit transaction failed.');
+  }
+}
+
+// Submits the exit of a user whose inactivity the contract can verify. The contract refuses it for anyone else,
+// and a static call first keeps a refused request from costing a transaction.
+export async function submitInactivityExit(user: string): Promise<string> {
+  if (!ethers.isAddress(user)) throw new SignedExitError('user must be a valid address.');
+  const signer = getServiceSigner();
+  const { address, abi } = loadDeployment();
+  const contract = new ethers.Contract(address, abi, signer) as any;
+  try {
+    await contract.exitUser.staticCall(user, 0, '0x');
+    const tx = await sendAsService<ethers.ContractTransactionResponse>(() => contract.exitUser(user, 0, '0x'));
     await tx.wait();
     return tx.hash;
   } catch (err: any) {

@@ -278,13 +278,6 @@ export class KeyStore {
     return row ? this._mapAssertionRow(row) : null;
   }
 
-  listAssertionsForAsset(assetId: string): FinancialAssertion[] {
-    const rows = this.db
-      .prepare('SELECT * FROM financial_assertions WHERE assetId = ? ORDER BY createdAt DESC')
-      .all(assetId) as any[];
-    return rows.map(r => this._mapAssertionRow(r));
-  }
-
   listAssertionsForUser(userAddress: string): FinancialAssertion[] {
     const lower = userAddress.toLowerCase();
     const rows = this.db

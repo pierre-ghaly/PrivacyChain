@@ -84,23 +84,14 @@ export default function GlobalExplorerPage() {
   const isExplorerPublic = Number(explorerAccessModeData ?? 0) === 1; // 1 = PUBLIC
   const canBrowse = isAdmin || isExplorerPublic;
 
-  // single call returns all asset details — replaces N+1 loop. Admin-only on-chain.
-  const { data: allAssetsData } = useReadContract({
-    address: ASSET_REGISTRY_ADDRESS,
-    abi: ASSET_REGISTRY_ABI,
-    functionName: 'getAllAssetsDetail',
-    account: userWalletAddress,
-    query: { enabled: !!isAdmin },
-  });
-
-  // Non-admin path — only ever returns assets that are actually publicly
+  // Every viewer, the administrator included, sees only the assets that are actually publicly
   // visible (the contract's own AND-logic check), so this works correctly
   // even for a fully anonymous, disconnected caller.
   const { data: publicAssetsData } = useReadContract({
     address: ASSET_REGISTRY_ADDRESS,
     abi: ASSET_REGISTRY_ABI,
     functionName: 'getPublicAssetsDetail',
-    query: { enabled: mounted && !isAdmin && isExplorerPublic },
+    query: { enabled: mounted && isExplorerPublic },
   });
 
   useEffect(() => {
@@ -108,7 +99,7 @@ export default function GlobalExplorerPage() {
   }, [search]);
 
   useEffect(() => {
-    const source = isAdmin ? allAssetsData : publicAssetsData;
+    const source = publicAssetsData;
     if (!source || !canBrowse) return;
     const assets = (source as any[]).map((detail: any) => ({
       id: `#${String(detail.id).padStart(4, '0')}`,
@@ -123,7 +114,7 @@ export default function GlobalExplorerPage() {
     }));
     setGlobalAssets(assets);
     setIsLoading(false);
-  }, [allAssetsData, publicAssetsData, isAdmin, canBrowse]);
+  }, [publicAssetsData, canBrowse]);
 
   // fetch on-chain audit history when an asset is selected — getAssetHistory
   // has no role restriction on-chain, so this works for any browsing viewer,
@@ -186,25 +177,12 @@ export default function GlobalExplorerPage() {
   const [l2DetailStatus, setL2DetailStatus] = useState<'loading' | 'ready' | 'auth_declined' | 'error'>('loading');
 
   // Fetches L2's aggregated view (L1 fields + L3-decrypted metadata) for one
-  // asset. Non-admin viewers only ever have publicly-visible assets in their
-  // listing (getPublicAssetsDetail), and L2's GET /assets/:assetId has its
-  // own public bypass for exactly those — so a non-admin (including a fully
-  // anonymous, disconnected) viewer skips signing entirely. Admin still
-  // signs, since admin's listing includes private assets too.
+  // asset. Every viewer, the administrator included, only has publicly-visible
+  // assets in the listing (getPublicAssetsDetail), and L2's GET /assets/:assetId
+  // serves exactly those to anyone, so no signing is needed.
   const fetchL2Detail = useCallback(async (assetId: bigint) => {
-    let headers: Record<string, string> = {};
-    if (isAdmin) {
-      if (!userWalletAddress) return;
-      try {
-        const authHeader = await getAuthHeader(userWalletAddress, signMessageAsync);
-        headers = { 'Authorization': authHeader };
-      } catch {
-        setL2DetailStatus('auth_declined');
-        return;
-      }
-    }
     try {
-      const res = await fetch(`${L2_SERVER_URL}/assets/${assetId}`, { headers });
+      const res = await fetch(`${L2_SERVER_URL}/assets/${assetId}`);
       if (!res.ok) {
         setL2DetailStatus('error');
         return;
@@ -212,30 +190,10 @@ export default function GlobalExplorerPage() {
       const { asset } = await res.json();
       setL2AssetDetail(asset);
       setL2DetailStatus('ready');
-
-      // Image retrieval stays owner-or-admin only on L2 (no public bypass
-      // there) — non-admin public browsing shows text metadata only, images
-      // are skipped rather than expanding that route's auth model.
-      if (isAdmin) {
-        const imageCids: string[] = asset.metadata?.imageCids ?? [];
-        const entries: Array<[string, string] | null> = await Promise.all(imageCids.map(async (cid: string) => {
-          try {
-            const imgRes = await fetch(`${L2_SERVER_URL}/l3/retrieve/${cid}?txId=${asset.txId}`, { headers });
-            if (!imgRes.ok) return null; // erased or not found — skip silently
-            const { data } = await imgRes.json();
-            const dataUrl: string = `data:${data.mimeType};base64,${data.data}`;
-            return [cid, dataUrl];
-          } catch {
-            return null;
-          }
-        }));
-        const validEntries: Array<[string, string]> = entries.filter((e): e is [string, string] => e !== null);
-        setImageDataUrls(Object.fromEntries(validEntries));
-      }
     } catch {
       setL2DetailStatus('error');
     }
-  }, [isAdmin, userWalletAddress, signMessageAsync]);
+  }, []);
 
   // Kept in its own effect, independent of `publicClient` (a plain REST call,
   // not a contract read) — bundling it with the history effect above meant
@@ -360,7 +318,7 @@ export default function GlobalExplorerPage() {
       <div className="mb-8">
         <h1 className="text-4xl font-bold text-black tracking-tight">Global Registry Explorer</h1>
         <p className="text-gray-500 mt-1">
-          {isAdmin ? "Complete on-chain asset ledger — admin view." : "Publicly visible assets on this registry."}
+          "Publicly visible assets on this registry."
         </p>
       </div>
 

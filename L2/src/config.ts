@@ -15,8 +15,8 @@ export const config = {
   masterSalt: process.env.L2_MASTER_SALT ?? 'privacychain-dev-salt-change-in-production',
   dbPath: process.env.L2_DB_PATH ?? path.join(__dirname, '..', '.data', 'keys.db'),
   dbMasterKey: Buffer.from(dbMasterKeyHex, 'hex'),
-  adminPrivateKey: process.env.L2_ADMIN_PRIVATE_KEY
-    ?? '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80',
+  servicePrivateKey: process.env.L2_SERVICE_PRIVATE_KEY
+    ?? '0xde9be858da4a475276426320d5e9262ecfc3ba460bfac56360bfa6c4c28b4ee0',
   deploymentFile: process.env.DEPLOYMENT_FILE
     ?? path.resolve(__dirname, '..', '..', '..', 'shared', 'deployments', 'localhost.json'),
   // JSON body limit for /l3/images (base64 of a 10 MB image is about 13.4 MB).

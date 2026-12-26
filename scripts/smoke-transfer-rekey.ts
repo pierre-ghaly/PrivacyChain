@@ -7,6 +7,8 @@
  *
  *   npx tsx scripts/smoke-transfer-rekey.ts
  *
+ * Start the stack with EXIT_WINDOW_SECONDS=0 so that exits execute at once.
+ *
  * Uses Hardhat accounts #4/#5 (untouched by seed.ts, which only uses #0-3)
  * via the node's own eth_sendTransaction signing for its well-known
  * accounts — same trick documented in Frontend/e2e/mock-wallet.ts, no
@@ -60,9 +62,8 @@ function extractEvent(iface: ethers.Interface, rcpt: ethers.ContractTransactionR
   return parsed;
 }
 
-// GET /assets/:id is auth-gated (owner or admin) — sign in as admin once and
-// reuse for every such check in this script, since admin can view any asset
-// regardless of current owner.
+// GET /assets/:id is served to the signed owner only (no role reads another
+// user's asset), so each check signs in as whoever owns the asset at that point.
 async function getAuthHeader(signer: ethers.Signer): Promise<string> {
   const address = await signer.getAddress();
   const res = await fetch(`${L2_URL}/auth/nonce?address=${address}`);
@@ -77,7 +78,8 @@ async function main() {
   const alice = await provider.getSigner(4);
   const bob = await provider.getSigner(5);
   console.log(`admin=${await admin.getAddress()} alice=${await alice.getAddress()} bob=${await bob.getAddress()}`);
-  const adminAuth = await getAuthHeader(admin);
+  const aliceAuth = await getAuthHeader(alice);
+  const bobAuth = await getAuthHeader(bob);
 
   const { address, abi } = loadDeployment();
   const iface = new ethers.Interface(abi);
@@ -100,7 +102,7 @@ async function main() {
   console.log(`  assetId=${assetId} txId1=${txId1}`);
 
   await waitFor('L2 to derive Kr for txId1', async () => {
-    const res = await fetch(`${L2_URL}/keys/${txId1}`);
+    const res = await fetch(`${L2_URL}/keys/${txId1}`, { headers: l3Headers });
     return res.ok ? true : null;
   });
 
@@ -127,7 +129,7 @@ async function main() {
   const { cid: metadataCid1 } = await storeRes.json() as { cid: string };
   console.log(`  metadataCid1=${metadataCid1} imageCid1=${imageCid1}`);
 
-  const assetBefore = await (await fetch(`${L2_URL}/assets/${assetId}`, { headers: { 'Authorization': adminAuth } })).json() as any;
+  const assetBefore = await (await fetch(`${L2_URL}/assets/${assetId}`, { headers: { 'Authorization': aliceAuth } })).json() as any;
   assert(assetBefore.asset.txId === txId1, `GET /assets resolves txId1 before transfer (got ${assetBefore.asset.txId})`);
   assert(assetBefore.asset.metadataCid === metadataCid1, 'GET /assets resolves metadataCid1 before transfer');
 
@@ -142,7 +144,7 @@ async function main() {
 
   console.log('\n== Waiting for re-key to complete ==');
   const assetAfterTransfer = await waitFor('asset_txids to repoint at txId2', async () => {
-    const body = await (await fetch(`${L2_URL}/assets/${assetId}`, { headers: { 'Authorization': adminAuth } })).json() as any;
+    const body = await (await fetch(`${L2_URL}/assets/${assetId}`, { headers: { 'Authorization': bobAuth } })).json() as any;
     return body.asset.txId === txId2 ? body.asset : null;
   });
 
@@ -159,8 +161,8 @@ async function main() {
     'rekeyed image decrypts to the original bytes',
   );
 
-  const oldStillReadable = await fetch(`${L3_URL}/retrieve/${metadataCid1}?txId=${txId1}`, { headers: l3Headers });
-  assert(oldStillReadable.status === 200, 'old metadataCid1/txId1 still resolves (nothing proactively revoked)');
+  const oldAfterRekey = await fetch(`${L3_URL}/retrieve/${metadataCid1}?txId=${txId1}`, { headers: l3Headers });
+  assert(oldAfterRekey.status === 410, 'old metadataCid1/txId1 410s as soon as the re-key succeeds (seller key destroyed)');
 
   console.log('\n== Alice (former owner) exits ==');
   await (await (registry.connect(alice) as any).requestExit()).wait();
@@ -170,14 +172,14 @@ async function main() {
   });
 
   console.log('\n== Core regression check: Bob unaffected by Alice exiting ==');
-  const assetAfterAliceExit = await (await fetch(`${L2_URL}/assets/${assetId}`, { headers: { 'Authorization': adminAuth } })).json() as any;
+  const assetAfterAliceExit = await (await fetch(`${L2_URL}/assets/${assetId}`, { headers: { 'Authorization': bobAuth } })).json() as any;
   assert(
     assetAfterAliceExit.asset.metadata?.description === 'Smoke test description',
     'Bob\'s asset metadata still readable after Alice (former owner) exits',
   );
 
   const oldNowGone = await fetch(`${L3_URL}/retrieve/${metadataCid1}?txId=${txId1}`, { headers: l3Headers });
-  assert(oldNowGone.status === 410, 'old (abandoned) txId1/metadataCid1 now 410s');
+  assert(oldNowGone.status === 410, 'old (abandoned) txId1/metadataCid1 still 410s');
 
   const newStillGood = await fetch(`${L3_URL}/retrieve/${assetAfterTransfer.metadataCid}?txId=${txId2}`, { headers: l3Headers });
   assert(newStillGood.status === 200, 'new txId2/metadataCid still 200s after Alice exits');
@@ -195,7 +197,7 @@ async function main() {
   const newNowGone = await fetch(`${L3_URL}/retrieve/${assetAfterTransfer.metadataCid}?txId=${txId2}`, { headers: l3Headers });
   assert(newNowGone.status === 410, 'new txId2/metadataCid now 410s after Bob exits');
 
-  const assetAfterBobExit = await fetch(`${L2_URL}/assets/${assetId}`, { headers: { 'Authorization': adminAuth } });
+  const assetAfterBobExit = await fetch(`${L2_URL}/assets/${assetId}`, { headers: { 'Authorization': bobAuth } });
   assert(assetAfterBobExit.status === 404, 'GET /assets 404s (asset burned) after actual current owner exits with BURN');
 
   console.log('\n== Verifying true erasure at the SQLite level ==');

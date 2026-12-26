@@ -68,7 +68,6 @@ export default function AdminPage() {
   const [approvedAssetsHistory, setApprovedAssetsHistory] = useState<BlockchainAsset[]>([]);
   const [rejectedAssets, setRejectedAssets] = useState<BlockchainAsset[]>([]);
 
-  const [proofHashes, setProofHashes] = useState<{ [address: string]: { hash: string; timestamp: number } }>({});
   const [selectedAssetHistoryId, setSelectedAssetHistoryId] = useState<number | null>(null);
   const [currentAssetHistoryChain, setCurrentAssetHistoryChain] = useState<any[]>([]);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
@@ -181,31 +180,6 @@ export default function AdminPage() {
     }
   };
 
-  // compute compliance erasure hash using the user's actual transaction IDs from L1
-  const generateProductionErasureHash = useCallback(async (userAddress: string, timestamp: number) => {
-    try {
-      if (!publicClient) return "";
-      const txIds = await publicClient.readContract({
-        address: ASSET_REGISTRY_ADDRESS,
-        abi: ASSET_REGISTRY_ABI,
-        functionName: 'getUserTransactions',
-        args: [userAddress as `0x${string}`],
-      }) as bigint[];
-      const sorted = [...txIds].map(id => id.toString()).sort((a, b) => {
-        const diff = BigInt(a) - BigInt(b);
-        return diff < 0n ? -1 : diff > 0n ? 1 : 0;
-      });
-      const input = `${userAddress.toLowerCase()}|${sorted.join(',')}|${timestamp}`;
-      const encoder = new TextEncoder();
-      const data = encoder.encode(input);
-      const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-      const hashArray = Array.from(new Uint8Array(hashBuffer));
-      return '0x' + hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
-    } catch (e) {
-      return keccak256(toHex(`${userAddress.toLowerCase()}|${timestamp}`));
-    }
-  }, [publicClient]);
-
   const fetchUserStatuses = useCallback(async () => {
     if (!dynamicUserList.length || !publicClient) return;
 
@@ -245,7 +219,6 @@ export default function AdminPage() {
       const pendingApproval: string[] = [];
       const exitedFiltered: UserRegistryState[] = [];
       const rejectedFiltered: string[] = [];
-      const computedHashes: { [address: string]: { hash: string; timestamp: number } } = {};
 
       for (const u of resolvedUsers) {
         if (!u.isRegistered || u.isActive) continue;
@@ -270,12 +243,9 @@ export default function AdminPage() {
           if (!hasExited) {
             pendingApproval.push(u.address);
           } else if (!exitStatus[2]) {
-            // Exited but no erasure proof recorded yet — belongs in the queue.
-            // Once L2 anchors the proof (normally automatic), it drops out.
+            // Exited but no erasure attestation recorded yet — belongs in the queue.
+            // The key service anchors it automatically, and the user drops out.
             exitedFiltered.push(u);
-            const proofTimestamp = Number(exitStatus[1]);
-            const realHash = await generateProductionErasureHash(u.address, proofTimestamp);
-            computedHashes[u.address] = { hash: realHash, timestamp: proofTimestamp };
           }
         } catch (err) {
           // Don't let one user's failed read blank out the whole queue —
@@ -287,11 +257,10 @@ export default function AdminPage() {
       setPendingUsers(pendingApproval);
       setExitedUsers(exitedFiltered);
       setRejectedUsers(rejectedFiltered);
-      setProofHashes(prev => ({ ...computedHashes, ...prev }));
     } catch (err) {
       console.error("Error fetching individual user statuses:", err);
     }
-  }, [dynamicUserList, publicClient, generateProductionErasureHash]);
+  }, [dynamicUserList, publicClient]);
 
   useEffect(() => {
     if (isAdmin) {
@@ -338,53 +307,27 @@ export default function AdminPage() {
     }
   };
 
-  // Platform-executed exit on proof of inactivity (no signature) — same on-chain effect as the user's own requestExit()
+  // Exit on proof of inactivity (no signature). The administrator asks, the key service submits it with
+  // its own account, and the contract refuses it unless the user is provably inactive.
   const handleForceExit = async (userAddress: string) => {
     setIsForcingExit(true);
-    const toastId = toast.loading(`Forcing RTBF exit for ${userAddress.slice(0, 6)}...${userAddress.slice(-4)}...`);
+    const toastId = toast.loading(`Requesting the exit of ${userAddress.slice(0, 6)}...${userAddress.slice(-4)}...`);
     try {
-      await writeContractAsync({
-        address: ASSET_REGISTRY_ADDRESS,
-        abi: ASSET_REGISTRY_ABI,
-        functionName: 'exitUser',
-        args: [userAddress, 0n, '0x'],
-        gas: 500000n,
+      const authHeader = await getAuthHeader(userWalletAddress!, signMessageAsync);
+      const res = await fetch(`${L2_SERVER_URL}/exit/inactive`, {
+        method: 'POST',
+        headers: { 'Authorization': authHeader, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user: userAddress }),
       });
-      toast.success("User exit processed. Assets dispositioned and keys destruction requested.", { id: toastId });
+      if (!res.ok) throw new Error(((await res.json()) as any).error ?? 'Exit refused.');
+      toast.success("Exit scheduled by the key service.", { id: toastId });
       setForceExitTarget(null);
       fetchUserStatuses();
       refetchAssets();
     } catch (error: any) {
-      toast.error(error.shortMessage || "Force exit failed.", { id: toastId });
+      toast.error(error.message || "Exit failed.", { id: toastId });
     } finally {
       setIsForcingExit(false);
-    }
-  };
-
-  const handleRecordErasure = async (userAddress: string) => {
-    const proof = proofHashes[userAddress];
-    if (!proof) {
-      toast.error("Compliance hash is still being computed — try again shortly.");
-      return;
-    }
-
-    const toastId = toast.loading(`Anchoring ZK Erasure Proof...`);
-    try {
-      await writeContractAsync({
-        address: ASSET_REGISTRY_ADDRESS,
-        abi: ASSET_REGISTRY_ABI,
-        functionName: 'recordErasureProof',
-        args: [userAddress, proof.hash as `0x${string}`, BigInt(proof.timestamp)],
-      });
-      toast.success("Cryptographic erasure proof anchored permanently on-chain!", { id: toastId });
-      setProofHashes(prev => {
-        const next = { ...prev };
-        delete next[userAddress];
-        return next;
-      });
-      fetchUserStatuses();
-    } catch (error: any) {
-      toast.error(error.shortMessage || "Failed to record compliance proof.", { id: toastId });
     }
   };
 
@@ -1114,7 +1057,7 @@ export default function AdminPage() {
         <Card className="mb-10 p-6 border-gray-50">
           <div className="mb-6">
             <h3 className="font-bold text-lg text-black">Right To Be Forgotten (RTBF) Queue</h3>
-            <p className="text-xs text-gray-400 mt-0.5">Anchor off-chain Layer 2 ZK proof hashes to validate cryptographic key destruction on L1.</p>
+            <p className="text-xs text-gray-400 mt-0.5">Users whose exit the key service is still carrying out. It anchors each erasure attestation on L1 itself.</p>
           </div>
 
           <div className="space-y-4">
@@ -1128,28 +1071,13 @@ export default function AdminPage() {
                   <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-2">
                     <div>
                       <span className="text-xs font-mono font-bold text-red-700 break-all">{user.address}</span>
-                      <p className="text-[11px] text-gray-400 mt-0.5">User initiated exit protocol. Compliance hash pre-calculated.</p>
+                      <p className="text-[11px] text-gray-400 mt-0.5">Exit under way. The key service destroys the keys and anchors the erasure attestation.</p>
                     </div>
                     <span className="text-[9px] uppercase tracking-wider font-bold bg-red-100 text-red-700 border border-red-200 px-2.5 py-0.5 rounded-md">
-                      Pending Erasure Finalization
+                      Awaiting the attestation
                     </span>
                   </div>
                   
-                  <div className="flex flex-col sm:flex-row gap-2">
-                    <div
-                      className="flex-1 p-2.5 border border-gray-200 rounded-xl text-xs font-mono shadow-inner bg-gray-50 font-semibold text-gray-700 break-all"
-                      title="Deterministically recomputed from this user's on-chain transaction IDs — matches what L2 already anchored automatically in the normal flow."
-                    >
-                      {proofHashes[user.address]?.hash || "Calculating deterministic compliance hash..."}
-                    </div>
-                    <button
-                      onClick={() => handleRecordErasure(user.address)}
-                      disabled={!proofHashes[user.address]}
-                      className="bg-red-600 text-white text-xs font-bold px-4 py-2.5 rounded-xl hover:bg-red-700 shadow-md shadow-red-600/10 transition-all whitespace-nowrap disabled:bg-gray-200 disabled:text-gray-400 disabled:cursor-not-allowed"
-                    >
-                      Anchor ZK-Proof
-                    </button>
-                  </div>
                 </div>
               ))
             )}

@@ -115,6 +115,8 @@ library AssetLib {
         EventType _eventType
     ) internal {
         r.assetToOwner[_assetId] = _to;
+        // The new holder decides afresh whether the asset appears in the explorer.
+        r.assets[_assetId].isPublic = false;
         _removeFromUser(r, _from, _assetId);
         _addToUser(r, _to, _assetId);
         r.ownershipHistory[_assetId].push(OwnershipEvent({

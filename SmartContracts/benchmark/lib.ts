@@ -13,6 +13,7 @@ export interface Row {
 export interface System {
   registry: AssetRegistry;
   admin: HardhatEthersSigner;
+  service: HardhatEthersSigner;
   system: HardhatEthersSigner;
   users: HardhatEthersSigner[];
   proxyDeployGas: number;
@@ -24,7 +25,9 @@ export interface System {
 // (stake vault, upgrade gate) extend this one function so every scenario
 // measures the same full system.
 export async function deploySystem(): Promise<System> {
-  const [admin, system, ...users] = await ethers.getSigners();
+  const [admin, system, ...rest] = await ethers.getSigners();
+  const service = rest[rest.length - 1];
+  const users = rest.slice(0, -1);
   const Factory = await ethers.getContractFactory("AssetRegistry");
 
   const impl = await Factory.deploy();
@@ -38,10 +41,12 @@ export async function deploySystem(): Promise<System> {
   )) as unknown as AssetRegistry;
   await registry.waitForDeployment();
   const proxyReceipt = await registry.deploymentTransaction()!.wait();
+  await (await registry.grantRole(await registry.SERVICE_ROLE(), service.address)).wait();
 
   return {
     registry,
     admin,
+    service,
     system,
     users,
     proxyDeployGas: Number(proxyReceipt!.gasUsed),
