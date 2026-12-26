@@ -216,6 +216,8 @@ const scenarios: Record<string, Scenario> = {
       const [a, b] = sys.users;
       await onboard(sys, a);
       await onboard(sys, b);
+      await sys.registry.connect(a).setVisibility(false, true);
+      await sys.registry.connect(b).setVisibility(false, true);
       const [id] = await giveAssets(sys, a, 1);
       let holder = a;
       let other = b;

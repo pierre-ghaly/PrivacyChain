@@ -8,9 +8,11 @@
  * Env: BENCH_LABEL (default "current"), BENCH_ONLY (substring of a scenario name),
  *      BENCH_REPS (repetitions of the single-operation scenarios, default 20).
  *
- * Every measurement is a wall-clock interval on one machine. L1 is the
- * automining hardhat node, so block time and finality are NOT included: on a
- * public chain add them to every interval that starts at a transaction submission.
+ * Every measurement is a wall-clock interval on one machine. L1 is the hardhat node, which
+ * mines every transaction at once and adds an empty block each second so that chain time
+ * advances. Block time and finality are therefore NOT included: on a public chain add them
+ * to every interval that starts at a transaction submission. Run it on this default stack,
+ * because the exit scheduler of L2 needs the empty blocks to find a scheduled exit due.
  */
 import { ethers } from "ethers";
 import * as fs from "fs";
@@ -534,6 +536,7 @@ const scenarios: Record<string, () => Promise<void>> = {
     const { user: changer } = await newUser();
     const b = await newAsset(changer);
     await store(changer, b.txId, kb(1));
+    await mined(changer.reg.setVisibility(true, true));
     await signedExit(changer);
     const { user: observer } = await newUser();
     const hiddenFromOthers = async () => (await observer.reg.getAssetHistory.staticCall(b.assetId)).chain.some((r: any) => r.hidden);
@@ -627,7 +630,7 @@ async function main() {
     dirty: git("git status --porcelain -- ..").length > 0,
     machine: `${os.cpus()[0].model}, ${os.cpus().length} cores, ${(os.totalmem() / 2 ** 30).toFixed(0)} GiB`,
     node: process.version,
-    l1: "hardhat node, automine (no block time)",
+    l1: "hardhat node, each transaction mined at once, empty block every second",
     reps: REPS,
     pollIntervalMs: POLL_MS,
     errors,

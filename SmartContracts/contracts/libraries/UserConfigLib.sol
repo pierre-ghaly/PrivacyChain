@@ -56,12 +56,12 @@ library UserConfigLib {
 
     /**
      * @notice Returns the default config written when a user is first registered.
-     *         Assets and transactions are public; assets are burned on deactivation.
+     *         Assets and transactions are private; assets are burned on deactivation.
      */
     function defaultConfig() internal pure returns (Config memory) {
         return Config({
-            assetsPublic: true,
-            transactionsPublic: true,
+            assetsPublic: false,
+            transactionsPublic: false,
             inactivePolicy: InactivePolicy.BURN,
             inactiveBeneficiary: address(0)
         });

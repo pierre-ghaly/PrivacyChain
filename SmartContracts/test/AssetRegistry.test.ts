@@ -61,6 +61,25 @@ describe("AssetRegistry", function () {
   // ---------------------------------------------------------------------------
 
   describe("Registration", function () {
+    it("should start every account private", async function () {
+      await assetRegistry.connect(user1).registerUser();
+      await assetRegistry.connect(admin).approveUser(user1.address);
+      const assetId = await giveAssetToUser(user1, "Estate");
+      await assetRegistry.connect(admin).setExplorerAccessMode(1); // PUBLIC
+      await assetRegistry.connect(user1).setAssetVisibility(assetId, true);
+
+      expect(await assetRegistry.isAssetPubliclyVisible(assetId)).to.be.false;
+      expect((await assetRegistry.connect(user2).getUserTransactions(user1.address)).length).to.equal(0);
+      const chain = (await assetRegistry.connect(user2).getAssetHistory(assetId)).chain;
+      expect(chain[1].hidden).to.be.true;
+      expect(chain[1].to).to.equal(ethers.ZeroAddress);
+      expect((await assetRegistry.connect(user1).getAssetHistory(assetId)).chain[1].to).to.equal(user1.address);
+
+      await assetRegistry.connect(user1).setVisibility(true, true);
+      expect(await assetRegistry.isAssetPubliclyVisible(assetId)).to.be.true;
+      expect((await assetRegistry.connect(user2).getAssetHistory(assetId)).chain[1].hidden).to.be.false;
+    });
+
     it("should register a user and emit transactionId", async function () {
       const tx = assetRegistry.connect(user1).registerUser();
 
@@ -258,7 +277,7 @@ describe("AssetRegistry", function () {
     });
 
     it("should include transactionIds in KeyDestructionRequested", async function () {
-      const userTxIds = await assetRegistry.getUserTransactions(user1.address);
+      const userTxIds = await assetRegistry.connect(user1).getUserTransactions(user1.address);
       expect(userTxIds.length).to.be.greaterThan(0);
 
       const tx = assetRegistry.connect(user1).requestExit();
@@ -319,8 +338,8 @@ describe("AssetRegistry", function () {
         .withArgs(assetId, user1.address, user2.address, 0, expectedTxId); // 0 = DispositionType.TRANSFER
 
       expect(expectedTxId).to.not.equal(ethers.MaxUint256);
-      expect(await assetRegistry.getUserTransactions(user1.address)).to.include(expectedTxId);
-      expect(await assetRegistry.getUserTransactions(user2.address)).to.include(expectedTxId);
+      expect(await assetRegistry.connect(user1).getUserTransactions(user1.address)).to.include(expectedTxId);
+      expect(await assetRegistry.connect(user2).getUserTransactions(user2.address)).to.include(expectedTxId);
     });
   });
 
@@ -370,7 +389,7 @@ describe("AssetRegistry", function () {
       await assetRegistry.connect(user1).setInactivePolicy(1, user2.address); // TRANSFER_TO_USER -> user2
       await assetRegistry.connect(user1).requestExit();
 
-      const historyBefore = await assetRegistry.getAssetHistory(assetId);
+      const historyBefore = await assetRegistry.connect(user1).getAssetHistory(assetId);
       const idx = historyBefore.chain.length - 1;
       expect(historyBefore.chain[idx].eventType).to.equal(2); // DISPOSED
       expect(historyBefore.chain[idx].to).to.equal(user2.address);
@@ -382,7 +401,7 @@ describe("AssetRegistry", function () {
       // we assert on the fixed index captured above, not "last record".
       await assetRegistry.connect(user2).requestExit();
 
-      const historyAfter = await assetRegistry.getAssetHistory(assetId);
+      const historyAfter = await assetRegistry.connect(user1).getAssetHistory(assetId);
       expect(historyAfter.chain[idx].keyDestroyed).to.be.true;
     });
   });
@@ -585,6 +604,7 @@ describe("AssetRegistry", function () {
 
     it("should hide the account from other viewers while an exit is pending and restore it on cancel", async function () {
       const assetId = await giveAssetToUser(user1, "Estate");
+      await assetRegistry.connect(user1).setVisibility(true, true);
       await assetRegistry.connect(admin).setExplorerAccessMode(1); // PUBLIC
       await assetRegistry.connect(user1).setAssetVisibility(assetId, true);
       expect(await assetRegistry.isAssetPubliclyVisible(assetId)).to.be.true;
@@ -622,6 +642,7 @@ describe("AssetRegistry", function () {
 
     it("should restore the visibility when an action cancels an inactivity exit", async function () {
       const assetId = await giveAssetToUser(user1, "Estate");
+      await assetRegistry.connect(user1).setVisibility(true, true);
       await assetRegistry.connect(admin).setExplorerAccessMode(1);
       await assetRegistry.connect(user1).setAssetVisibility(assetId, true);
       await time.increase(YEAR + 1);
@@ -783,6 +804,8 @@ describe("AssetRegistry", function () {
     beforeEach(async function () {
       assetId = await giveAssetToUser(user1, "Estate");
       await giveAssetToUser(user2, "Other"); // registers user2
+      await assetRegistry.connect(user1).setVisibility(false, true);
+      await assetRegistry.connect(user2).setVisibility(false, true);
       await assetRegistry.connect(user1).transferAsset(assetId, user2.address); // record index 2: user1 -> user2
     });
 
@@ -841,6 +864,8 @@ describe("AssetRegistry", function () {
       const D = (await ethers.getSigners())[6] as SignerWithAddress;
       await giveAssetToUser(C, "C registers");
       await giveAssetToUser(D, "D registers");
+      await assetRegistry.connect(C).setVisibility(false, true);
+      await assetRegistry.connect(D).setVisibility(false, true);
       await assetRegistry.connect(B).transferAsset(assetId, C.address); // record 3: B -> C
       await assetRegistry.connect(C).transferAsset(assetId, D.address); // record 4: C -> D
       const shown = async (viewer: SignerWithAddress) =>
@@ -984,7 +1009,7 @@ describe("AssetRegistry", function () {
     it("should track transactions per user on registration", async function () {
       await assetRegistry.connect(user1).registerUser();
 
-      const txIds = await assetRegistry.getUserTransactions(user1.address);
+      const txIds = await assetRegistry.connect(user1).getUserTransactions(user1.address);
       expect(txIds.length).to.equal(1);
       expect(txIds[0]).to.equal(0n);
     });
@@ -1007,7 +1032,7 @@ describe("AssetRegistry", function () {
       await assetRegistry.connect(system).transferAsset(0, user1.address);
 
       const systemTxIds = await assetRegistry.getUserTransactions(system.address);
-      const user1TxIds = await assetRegistry.getUserTransactions(user1.address);
+      const user1TxIds = await assetRegistry.connect(user1).getUserTransactions(user1.address);
 
       expect(systemTxIds).to.include(transferTxId);
       expect(user1TxIds).to.include(transferTxId);
@@ -1026,10 +1051,10 @@ describe("AssetRegistry", function () {
       await assetRegistry.connect(system).transferAsset(1, user1.address); // txId 9 → system+user1
       await assetRegistry.connect(user1).transferAsset(0, user2.address);  // txId 10 → user1+user2
 
-      const user1TxIds = await assetRegistry.getUserTransactions(user1.address);
+      const user1TxIds = await assetRegistry.connect(user1).getUserTransactions(user1.address);
       expect(user1TxIds.length).to.equal(5); // 0,1,6,9,10
 
-      const user2TxIds = await assetRegistry.getUserTransactions(user2.address);
+      const user2TxIds = await assetRegistry.connect(user2).getUserTransactions(user2.address);
       expect(user2TxIds.length).to.equal(3); // 2,3,10
     });
 
@@ -1040,7 +1065,7 @@ describe("AssetRegistry", function () {
       await assetRegistry.connect(admin).approveAsset(0);          // txId 3 → system
       await assetRegistry.connect(system).transferAsset(0, user1.address); // txId 4
 
-      const expectedTxIds = await assetRegistry.getUserTransactions(user1.address);
+      const expectedTxIds = await assetRegistry.connect(user1).getUserTransactions(user1.address);
       expect(expectedTxIds.length).to.equal(3); // 0, 1, 4
 
       const tx = assetRegistry.connect(user1).requestExit();
@@ -1421,8 +1446,9 @@ describe("AssetRegistry", function () {
       it("should require both the asset's own flag and the owner's assetsPublic flag (AND logic)", async function () {
         const assetId = await giveAssetToUser(user1, "Painting");
         await assetRegistry.connect(admin).setExplorerAccessMode(1); // PUBLIC
+        await assetRegistry.connect(user1).setVisibility(true, true);
 
-        // asset private (default), owner assetsPublic true (default) -> not visible
+        // asset private (default), owner assetsPublic on -> not visible
         expect(await assetRegistry.isAssetPubliclyVisible(assetId)).to.be.false;
 
         // owner makes the asset itself public -> both true now -> visible

@@ -180,6 +180,9 @@ async function main() {
     if (name === "Alice") aliceRegTx = eventArg(adminReg, receipt, "UserRegistered", "transactionId").toString();
     await mined("Admin", `approveUser(${name})`, adminReg.approveUser(w.address));
   }
+  for (const [name, w] of [["Alice", alice], ["Bob", bob]] as const) {
+    await mined(name, "setVisibility(false, true)", registryFor(w).setVisibility(false, true));
+  }
   const A = await login(alice), B = await login(bob), C = await login(carol);
   await store(A, aliceRegTx, "USER_PII", { name: "Alice Example", email: "alice@example.org" });
   say(`Alice's personal data is stored encrypted under transaction ${aliceRegTx}`);
