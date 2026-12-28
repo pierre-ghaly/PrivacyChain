@@ -30,13 +30,13 @@ export async function stopIpfs(): Promise<void> {
 }
 
 export async function pinBytes(data: Uint8Array): Promise<string> {
-  if (!heliaFs) throw new Error('Helia not initialised');
+  if (!heliaFs) throw new Error('Helia not initialized');
   const cid = await heliaFs.addBytes(data);
   return cid.toString();
 }
 
 export async function getBytes(cidStr: string): Promise<Buffer> {
-  if (!heliaFs) throw new Error('Helia not initialised');
+  if (!heliaFs) throw new Error('Helia not initialized');
   const cid = CID.parse(cidStr);
   const chunks: Uint8Array[] = [];
   for await (const chunk of heliaFs.cat(cid)) {

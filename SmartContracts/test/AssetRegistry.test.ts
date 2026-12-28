@@ -525,7 +525,7 @@ describe("AssetRegistry", function () {
       expect((await assetRegistry.assets(assetId)).exists).to.be.true;
     });
 
-    it("should freeze the account except for cancelling", async function () {
+    it("should freeze the account except for canceling", async function () {
       await giveAssetToUser(user1, "Estate");
       await assetRegistry.connect(user1).requestExit();
       await expect(assetRegistry.connect(user1).createAsset("More")).to.be.revertedWith("Exit pending");
@@ -537,7 +537,7 @@ describe("AssetRegistry", function () {
       await assetRegistry.connect(user1).requestExit();
       await expect(assetRegistry.connect(service).finalizeExit(user1.address)).to.be.revertedWith("Exit window has not elapsed");
       await time.increase(10 * DAY);
-      await expect(assetRegistry.connect(user2).finalizeExit(user1.address)).to.be.revertedWith("Not authorised to finalize");
+      await expect(assetRegistry.connect(user2).finalizeExit(user1.address)).to.be.revertedWith("Not authorized to finalize");
       await expect(assetRegistry.connect(service).finalizeExit(user1.address)).to.emit(assetRegistry, "KeyDestructionRequested");
       expect((await assetRegistry.users(user1.address)).isActive).to.be.false;
       expect((await assetRegistry.assets(assetId)).exists).to.be.false;
@@ -552,7 +552,7 @@ describe("AssetRegistry", function () {
     it("should let the user cancel, count it, and act again", async function () {
       const assetId = await giveAssetToUser(user1, "Estate");
       await assetRegistry.connect(user1).requestExit();
-      await expect(assetRegistry.connect(user1).cancelExit()).to.emit(assetRegistry, "ExitCancelled").withArgs(user1.address, 1);
+      await expect(assetRegistry.connect(user1).cancelExit()).to.emit(assetRegistry, "ExitCanceled").withArgs(user1.address, 1);
       expect(await assetRegistry.exitCancellations(user1.address)).to.equal(1n);
       expect((await assetRegistry.pendingExit(user1.address))[0]).to.equal(0n);
       await expect(assetRegistry.connect(user1).cancelExit()).to.be.revertedWith("No exit pending");
@@ -596,7 +596,7 @@ describe("AssetRegistry", function () {
       await expect(tx).to.emit(assetRegistry, "ExitScheduled").withArgs(user1.address, due, 2);
       expect(await assetRegistry.pendingExit(user1.address)).to.deep.equal([due, true]);
 
-      await expect(assetRegistry.connect(user1).setVisibility(true, true)).to.emit(assetRegistry, "ExitCancelled");
+      await expect(assetRegistry.connect(user1).setVisibility(true, true)).to.emit(assetRegistry, "ExitCanceled");
       expect((await assetRegistry.pendingExit(user1.address))[0]).to.equal(0n);
       expect(await assetRegistry.exitCancellations(user1.address)).to.equal(0n);
       expect(await assetRegistry.isProvablyInactive(user1.address)).to.be.false;
@@ -695,7 +695,7 @@ describe("AssetRegistry", function () {
       expect((await assetRegistry.assets(assetId)).exists).to.be.false;
     });
 
-    it("should honour the user's own disposition policy", async function () {
+    it("should honor the user's own disposition policy", async function () {
       const assetId = await giveAssetToUser(user1, "Estate");
       await assetRegistry.connect(user1).setInactivePolicy(0, ethers.ZeroAddress);
       const deadline = await future();
@@ -1555,7 +1555,7 @@ describe("AssetRegistry", function () {
         .to.be.revertedWith("Calldata differs from the announcement");
     });
 
-    it("should refuse a cancelled or an already executed proposal", async function () {
+    it("should refuse a canceled or an already executed proposal", async function () {
       const impl = await newImplementation();
       await gate.connect(admin).propose(impl, "0x", MAINTENANCE);
       await gate.connect(admin).cancel(1);
@@ -1696,11 +1696,11 @@ describe("AssetRegistry", function () {
       assetId = await giveAssetToUser(user1, "Plot");
     });
 
-    it("should keep the exit, the finalisation and the attestation away from the administrator", async function () {
+    it("should keep the exit, the finalization and the attestation away from the administrator", async function () {
       await expect(assetRegistry.connect(admin).exitUser(user1.address, 0, "0x")).to.be.reverted;
       await expect(assetRegistry.connect(owner).exitUser(user1.address, 0, "0x")).to.be.reverted;
       await expect(assetRegistry.connect(admin).recordErasureProof(user1.address, ethers.keccak256("0x01"), 1n)).to.be.reverted;
-      await expect(assetRegistry.connect(admin).finalizeExit(user1.address)).to.be.revertedWith("Not authorised to finalize");
+      await expect(assetRegistry.connect(admin).finalizeExit(user1.address)).to.be.revertedWith("Not authorized to finalize");
     });
 
     it("should keep every governance call away from the key service", async function () {

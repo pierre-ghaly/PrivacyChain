@@ -306,7 +306,7 @@ async function main() {
     if (ev.length) M = ev[0].blockNumber;
     else await sleep(250);
   }
-  if (!M) throw new Error("exit was not finalised in time");
+  if (!M) throw new Error("exit was not finalized in time");
   const Mt = await blockTime(M);
   const passed: { block: number; timestamp: number; transactions: number }[] = [];
   for (let b = N; b <= M; b++) {

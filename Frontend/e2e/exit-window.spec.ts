@@ -17,7 +17,7 @@ async function setWindowSeconds(adminPage: Page, seconds: string, shown: string)
   await expect(adminPage.getByText(`window ${shown}`)).toBeVisible({ timeout: 15_000 });
 }
 
-// The exit window, the private state while an exit is pending, cancelling, the nonce export and the admin's policy and gate cards.
+// The exit window, the private state while an exit is pending, canceling, the nonce export and the admin's policy and gate cards.
 test('exit window: pending state, cancel, nonce export and admin policy', async ({ browser }) => {
   test.setTimeout(150_000);
   const adminPage = await (await browser.newContext()).newPage();

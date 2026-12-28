@@ -51,7 +51,7 @@ library UserConfigLib {
     error BeneficiaryMustBeZeroForNonTransferPolicy();
 
     // -------------------------------------------------------------------------
-    // Initialiser
+    // Initializer
     // -------------------------------------------------------------------------
 
     /**

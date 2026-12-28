@@ -38,7 +38,7 @@ contract UpgradeGate {
         Category category;
         uint64 executableAt;
         bool executed;
-        bool cancelled;
+        bool canceled;
     }
 
     bytes32 private constant ADMIN_ROLE = keccak256("ADMIN_ROLE");
@@ -55,7 +55,7 @@ contract UpgradeGate {
     event UpgradeAnnounced(
         uint256 indexed id, address indexed implementation, Category category, uint64 executableAt
     );
-    event UpgradeCancelled(uint256 indexed id);
+    event UpgradeCanceled(uint256 indexed id);
     event UpgradeExecuted(uint256 indexed id, Category category, uint256 upgradeEpoch);
     event UpgradeApproved(address indexed user, uint256 upgradeEpoch);
 
@@ -84,14 +84,14 @@ contract UpgradeGate {
 
     function cancel(uint256 _id) external onlyAdmin {
         Proposal storage p = proposals[_id];
-        require(p.implementation != address(0) && !p.executed && !p.cancelled, "Not pending");
-        p.cancelled = true;
-        emit UpgradeCancelled(_id);
+        require(p.implementation != address(0) && !p.executed && !p.canceled, "Not pending");
+        p.canceled = true;
+        emit UpgradeCanceled(_id);
     }
 
     function execute(uint256 _id, bytes calldata _data) external onlyAdmin {
         Proposal storage p = proposals[_id];
-        require(p.implementation != address(0) && !p.executed && !p.cancelled, "Not pending");
+        require(p.implementation != address(0) && !p.executed && !p.canceled, "Not pending");
         require(block.timestamp >= p.executableAt, "Delay has not elapsed");
         require(keccak256(_data) == p.dataHash, "Calldata differs from the announcement");
         p.executed = true;

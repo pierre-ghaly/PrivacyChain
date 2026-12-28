@@ -39,7 +39,7 @@ async function isValidUserSignature(
 
 // Submits a user's signed ExitRequest to the contract (exitUser) as the key service. This starts the
 // exit window, and the exit itself runs when the window ends (see exitScheduler.ts). The user
-// pays nothing: the signature is the authorisation, the platform pays the gas.
+// pays nothing: the signature is the authorization, the platform pays the gas.
 // The signature is checked here first so an invalid request never costs a
 // transaction; the contract checks it again, which is the check that counts.
 export async function submitSignedExit(user: string, deadline: string, signature: string): Promise<string> {

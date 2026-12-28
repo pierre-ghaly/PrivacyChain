@@ -20,7 +20,7 @@ export function getServiceSigner(): ethers.NonceManager {
 const isStaleNonce = (err: any) => err?.code === 'NONCE_EXPIRED' || /nonce (has already been used|too low)/i.test(err?.message ?? '');
 
 // The service account can also send transactions from a wallet, which leaves the in-process counter behind the
-// chain. A reset and one retry resynchronise it.
+// chain. A reset and one retry resynchronize it.
 export async function sendAsService<T>(send: () => Promise<T>): Promise<T> {
   try {
     return await send();

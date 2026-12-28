@@ -38,7 +38,7 @@ interface IUpgradeGate {
  *
  * ## RTBF Exit Flow
  *
- *   1. An exit is authorised in one of three ways: the user calls `requestExit()` themselves, the user signs an off-chain request that the platform submits through `exitUser()`, or the platform (through the key service's own role) calls `exitUser()` for a user whose inactivity is provable on-chain. There is no unconditional admin exit.
+ *   1. An exit is authorized in one of three ways: the user calls `requestExit()` themselves, the user signs an off-chain request that the platform submits through `exitUser()`, or the platform (through the key service's own role) calls `exitUser()` for a user whose inactivity is provable on-chain. There is no unconditional admin exit.
  *   2. Assets are dispositioned per the user's InactivePolicy. TRANSFER_TO_SYSTEM/TRANSFER_TO_USER derive a fresh transactionId for the new holder (same as a voluntary transfer) and L2 re-keys that asset's L3 data to them; BURN derives no transactionId and the asset's data is destroyed along with the rest.
  *   3. `KeyDestructionRequested` is emitted with all of the user's transaction IDs, plus the disposition transactionId/new-owner pairs above. L2 re-keys the disposed-but-transferred assets first, then destroys every Kr still bound to the exiting user, rendering their un-transferred encrypted data in L3 permanently inaccessible.
  *   4. L2 computes a hash attestation of key destruction and calls `recordErasureProof()`, which stores the proof hash on-chain for audit.
@@ -72,7 +72,7 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
         bool isRejected;
     }
 
-    /// @notice What authorised an exit. Every exit emits ExitAuthorized with one of these.
+    /// @notice What authorized an exit. Every exit emits ExitAuthorized with one of these.
     enum ExitBasis { SELF, SIGNATURE, INACTIVITY }
 
     /// @notice Who can open the Explorer at all — a separate axis from any
@@ -143,7 +143,7 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
         uint64 last;
         uint64 exitDue;
         bool exitByInactivity;
-        // The visibility the user had before the exit window hid them, restored when the exit is cancelled.
+        // The visibility the user had before the exit window hid them, restored when the exit is canceled.
         bool savedAssetsPublic;
         bool savedTransactionsPublic;
     }
@@ -152,10 +152,10 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
     uint256 private _inactivityPeriod;
     // Once set, only this contract can upgrade the proxy (see UpgradeGate). Set at most once.
     address public upgradeGate;
-    // Seconds a scheduled exit waits before it can be finalised, so the user can still cancel while assets
+    // Seconds a scheduled exit waits before it can be finalized, so the user can still cancel while assets
     // are intact. One window serves both a requested exit and an exit by inactivity. 0 executes at once.
     uint256 public exitWindow;
-    // The platform stops paying to schedule a signed exit once a user has cancelled more often than this.
+    // The platform stops paying to schedule a signed exit once a user has canceled more often than this.
     // Self-service exit is never refused.
     uint256 public freeCancellations;
     mapping(address => uint256) public exitCancellations;
@@ -192,7 +192,7 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
     event ExitAuthorized(address indexed user, address indexed executor, ExitBasis basis);
     event InactivityPeriodUpdated(uint256 period);
     event ExitScheduled(address indexed user, uint256 executeAfter, ExitBasis basis);
-    event ExitCancelled(address indexed user, uint256 cancellations);
+    event ExitCanceled(address indexed user, uint256 cancellations);
     event ExitPolicyUpdated(uint256 window, uint256 freeCancellations);
     event UpgradeGateSet(address indexed gate);
     event RecordVisibilityUpdated(uint256 indexed assetId, uint256 index, address indexed party, bool hidden);
@@ -532,7 +532,7 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
     /// @notice Executes a scheduled exit once its window has elapsed. Only the user or the key service can call it,
     ///         so the user can always finish their own exit.
     function finalizeExit(address _user) external {
-        require(msg.sender == _user || hasRole(SERVICE_ROLE, msg.sender), "Not authorised to finalize");
+        require(msg.sender == _user || hasRole(SERVICE_ROLE, msg.sender), "Not authorized to finalize");
         Activity storage a = _activity[_user];
         require(a.exitDue != 0, "No exit pending");
         require(block.timestamp >= a.exitDue, "Exit window has not elapsed");
@@ -548,7 +548,7 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
         a.exitDue = 0;
         a.exitByInactivity = false;
         _restoreVisibility(msg.sender, a);
-        emit ExitCancelled(msg.sender, ++exitCancellations[msg.sender]);
+        emit ExitCanceled(msg.sender, ++exitCancellations[msg.sender]);
     }
 
     /// @notice The scheduled exit of a user, due == 0 when none is pending.
@@ -631,7 +631,7 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
         c.transactionsPublic = a.savedTransactionsPublic;
     }
 
-    // A pending exit freezes the account, except that an exit scheduled by inactivity is cancelled by any
+    // A pending exit freezes the account, except that an exit scheduled by inactivity is canceled by any
     // action of the user, since that action disproves the inactivity.
     function _touch() private {
         Activity storage a = _activity[msg.sender];
@@ -640,7 +640,7 @@ contract AssetRegistry is Initializable, AccessControlUpgradeable, UUPSUpgradeab
             a.exitDue = 0;
             a.exitByInactivity = false;
             _restoreVisibility(msg.sender, a);
-            emit ExitCancelled(msg.sender, exitCancellations[msg.sender]);
+            emit ExitCanceled(msg.sender, exitCancellations[msg.sender]);
         }
         a.last = uint64(block.timestamp);
     }

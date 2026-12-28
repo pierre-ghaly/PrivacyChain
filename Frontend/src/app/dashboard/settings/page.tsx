@@ -45,7 +45,7 @@ export default function SettingsPage() {
   });
   const hasExited = exitStatusData ? (exitStatusData as [boolean, bigint, boolean])[1] > 0n : false;
 
-  // An exit waits out its window before it runs, and can be cancelled until then.
+  // An exit waits out its window before it runs, and can be canceled until then.
   const { data: pendingData, refetch: refetchPending } = useReadContract({
     address: ASSET_REGISTRY_ADDRESS,
     abi: ASSET_REGISTRY_ABI,
@@ -301,7 +301,7 @@ export default function SettingsPage() {
         functionName: 'setInactivePolicy',
         args: [onChain.inactivePolicy, onChain.inactivePolicy === 1 ? onChain.beneficiary : "0x0000000000000000000000000000000000000000"],
       });
-      toast.success('Done. The scheduled exit is cancelled.', { id: toastId });
+      toast.success('Done. The scheduled exit is canceled.', { id: toastId });
       refetchPending();
       refetchConfig();
     } catch (error: any) {
@@ -310,14 +310,14 @@ export default function SettingsPage() {
   };
 
   const handleCancelExit = async () => {
-    const toastId = toast.loading('Cancelling your exit...');
+    const toastId = toast.loading('Canceling your exit...');
     try {
       await writeContractAsync({
         address: ASSET_REGISTRY_ADDRESS,
         abi: ASSET_REGISTRY_ABI,
         functionName: 'cancelExit',
       });
-      toast.success('Exit cancelled. Your account is active again.', { id: toastId });
+      toast.success('Exit canceled. Your account is active again.', { id: toastId });
       refetchPending();
       refetchCancellations();
     } catch (error: any) {
@@ -515,7 +515,7 @@ export default function SettingsPage() {
                 <span className="font-bold">Exit scheduled.</span> It runs after{' '}
                 {new Date(Number(pendingDue) * 1000).toLocaleString()}. Until then your assets and keys are
                 untouched, your account is frozen and its assets and transactions are private to other users.
-                Cancelling restores your previous privacy settings. It is a transaction you pay for yourself.
+                Canceling restores your previous privacy settings. It is a transaction you pay for yourself.
               </p>
               <p className="text-xs text-gray-400 mb-4">
                 Cancellations so far: {cancellations} of {freeCancellations} free. Once an exit has run, burned or transferred assets cannot come back.
@@ -535,7 +535,7 @@ export default function SettingsPage() {
               It runs after a cancellation window of {formatDuration(exitWindowSeconds)}, and you can cancel until then. While it is pending your account is frozen and private.
               After it has run, it is irreversible.{' '}
               {freeLimitUsed
-                ? `You have cancelled ${cancellations} times, above the ${freeCancellations} free cancellations, so you now submit the exit yourself and pay its network fee.`
+                ? `You have canceled ${cancellations} times, above the ${freeCancellations} free cancellations, so you now submit the exit yourself and pay its network fee.`
                 : `It is free of charge: you only sign a message, and the platform submits it and pays the network fee. You have used ${cancellations} of ${freeCancellations} free cancellations.`}
             </p>
 

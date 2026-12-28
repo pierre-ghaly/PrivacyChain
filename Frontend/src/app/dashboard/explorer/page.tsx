@@ -73,7 +73,7 @@ export default function GlobalExplorerPage() {
   const isAdmin = mounted && isConnected && !!userWalletAddress && !!isAdminRole;
 
   // Admin's own view always bypasses the visibility filter (unchanged
-  // behaviour); a non-admin visitor's access depends entirely on this mode —
+  // behavior); a non-admin visitor's access depends entirely on this mode —
   // works even fully disconnected, since it's a plain public contract read.
   const { data: explorerAccessModeData } = useReadContract({
     address: ASSET_REGISTRY_ADDRESS,
@@ -297,7 +297,7 @@ export default function GlobalExplorerPage() {
         </div>
         <h2 className="text-xl font-bold text-black mb-2">Access Restricted</h2>
         <p className="text-sm text-gray-500 max-w-md">
-          The global registry explorer is currently open to the authorised contract admin only.
+          The global registry explorer is currently open to the authorized contract admin only.
           An admin can open it to everyone via Platform Settings.
         </p>
       </div>

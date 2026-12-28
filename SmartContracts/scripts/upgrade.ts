@@ -19,7 +19,7 @@ import { ethers, upgrades } from "hardhat";
  *       npx hardhat run scripts/upgrade.ts --network <network>
  *
  * New state may only be appended. If the new implementation needs one-time
- * initialisation, guard it with `reinitializer(n)` and pass its calldata
+ * initialization, guard it with `reinitializer(n)` and pass its calldata
  * through UPGRADE_CALLDATA (the same value in both steps).
  */
 async function main() {

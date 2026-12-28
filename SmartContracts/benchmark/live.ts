@@ -552,8 +552,8 @@ const scenarios: Record<string, () => Promise<void>> = {
     checks.push({ name: "data stays readable while the exit waits out its window", value: duringWindow && dueAt > 0 });
     checks.push({ name: "an account with a pending exit is frozen", value: frozen });
     checks.push({ name: "other users no longer see the account's records while the exit is pending, and see them again after a cancel", value: hiddenWhilePending && shownAgain });
-    checks.push({ name: "L2 finalises the exit and the data returns 410 afterwards", value: afterWindow });
-    checks.push({ name: "a cancelled exit never runs: data readable, account active, cancellation counted", value: kept && stillActive && count === 1n });
+    checks.push({ name: "L2 finalizes the exit and the data returns 410 afterwards", value: afterWindow });
+    checks.push({ name: "a canceled exit never runs: data readable, account active, cancellation counted", value: kept && stillActive && count === 1n });
   },
 
   // An upgrade that skips the gate must lock everyone, because L2 compares the proxy's real implementation with the gate's record.

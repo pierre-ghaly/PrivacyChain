@@ -70,7 +70,7 @@ export default function Navbar() {
     return () => { live = false; clearInterval(timer); };
   }, [mounted, isConnected, address]);
 
-  // A scheduled exit makes the account private until it runs or is cancelled.
+  // A scheduled exit makes the account private until it runs or is canceled.
   const { data: pendingExitData } = useReadContract({
     address: ASSET_REGISTRY_ADDRESS,
     abi: ASSET_REGISTRY_ABI,

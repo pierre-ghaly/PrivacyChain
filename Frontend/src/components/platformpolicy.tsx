@@ -115,7 +115,7 @@ interface ProposalRow {
   category: number;
   executableAt: number;
   executed: boolean;
-  cancelled: boolean;
+  canceled: boolean;
 }
 
 // Read-only view of the upgrade gate with the two actions an admin can take on an announced upgrade.
@@ -138,7 +138,7 @@ export function UpgradeGateCard() {
   });
   const proposals: ProposalRow[] = ids.flatMap((id, i) => {
     const r = proposalData?.[i]?.result as readonly [string, string, number, bigint, boolean, boolean] | undefined;
-    return r ? [{ id, implementation: r[0], dataHash: r[1], category: Number(r[2]), executableAt: Number(r[3]), executed: r[4], cancelled: r[5] }] : [];
+    return r ? [{ id, implementation: r[0], dataHash: r[1], category: Number(r[2]), executableAt: Number(r[3]), executed: r[4], canceled: r[5] }] : [];
   });
 
   const [busyId, setBusyId] = useState<number | null>(null);
@@ -149,14 +149,14 @@ export function UpgradeGateCard() {
   }, []);
   const act = async (id: number, functionName: 'execute' | 'cancel') => {
     setBusyId(id);
-    const toastId = toast.loading(functionName === 'execute' ? "Executing the upgrade..." : "Cancelling the upgrade...");
+    const toastId = toast.loading(functionName === 'execute' ? "Executing the upgrade..." : "Canceling the upgrade...");
     try {
       await writeContractAsync({
         ...gate,
         functionName,
         args: functionName === 'execute' ? [BigInt(id), "0x"] : [BigInt(id)],
       });
-      toast.success(functionName === 'execute' ? "Upgrade executed." : "Upgrade cancelled.", { id: toastId });
+      toast.success(functionName === 'execute' ? "Upgrade executed." : "Upgrade canceled.", { id: toastId });
       setTimeout(() => refetchProposals(), 1500);
     } catch (error) {
       toast.error(errorMessage(error, "Action failed."), { id: toastId });
@@ -192,7 +192,7 @@ export function UpgradeGateCard() {
       ) : (
         <div className="space-y-2">
           {proposals.map(p => {
-            const pending = !p.executed && !p.cancelled;
+            const pending = !p.executed && !p.canceled;
             const ready = pending && now >= p.executableAt;
             const plainCalldata = p.dataHash === EMPTY_DATA_HASH;
             return (
@@ -201,12 +201,12 @@ export function UpgradeGateCard() {
                   <p className="text-xs font-bold text-black">
                     #{p.id} {CATEGORY[p.category]} upgrade{' '}
                     <span className="font-normal text-gray-400">
-                      {p.executed ? "executed" : p.cancelled ? "cancelled" : ready ? "ready to execute" : `executable after ${new Date(p.executableAt * 1000).toLocaleString()}`}
+                      {p.executed ? "executed" : p.canceled ? "canceled" : ready ? "ready to execute" : `executable after ${new Date(p.executableAt * 1000).toLocaleString()}`}
                     </span>
                   </p>
                   <p className="text-[10px] font-mono text-gray-400 break-all">{p.implementation}</p>
                   {pending && !plainCalldata && (
-                    <p className="text-[10px] text-amber-700 mt-1">This upgrade carries initialisation calldata, so it is executed with the upgrade script.</p>
+                    <p className="text-[10px] text-amber-700 mt-1">This upgrade carries initialization calldata, so it is executed with the upgrade script.</p>
                   )}
                 </div>
                 {pending && (

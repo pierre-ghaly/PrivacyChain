@@ -148,7 +148,7 @@ const scenarios: Record<string, Scenario> = {
         return { group: "exit/inactivity (platform-paid, BURN)", label: `exitUser (inactivity proof), ${n} assets`, n, gas };
       }));
     }
-    // Exit window: scheduling, finalising and cancelling are separate transactions.
+    // Exit window: scheduling, finalizing and canceling are separate transactions.
     rows.push(await isolated(async () => ({
       group: "exit/window", label: "setExitPolicy",
       gas: await gasOf(sys.registry.connect(sys.admin).setExitPolicy(30 * 24 * 3600, 3)),

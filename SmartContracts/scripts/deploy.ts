@@ -19,7 +19,7 @@ import * as path from "path";
  *                   executing an upgrade. Defaults to 2 days.
  *   EXIT_WINDOW_SECONDS (optional) — how long a
  *                   scheduled exit, requested or by inactivity, waits before it
- *                   can be finalised (cap 30 days). Default 30 days.
+ *                   can be finalized (cap 30 days). Default 30 days.
  *   FREE_CANCELLATIONS (optional) — cancellations after which the platform
  *                   stops paying to schedule a signed exit. Defaults to 3.
  *

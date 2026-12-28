@@ -274,7 +274,7 @@ async function main() {
     const ev = await adminReg.queryFilter(finalized, exitBlock);
     if (ev.length) finalBlock = ev[0].blockNumber; else await sleep(250);
   }
-  if (!finalBlock) throw new Error("Carol's exit was not finalised in time");
+  if (!finalBlock) throw new Error("Carol's exit was not finalized in time");
   let proof = ethers.ZeroHash;
   for (let i = 0; i < 300 && proof === ethers.ZeroHash; i++) { proof = await adminReg.getErasureProof(carol.address); if (proof === ethers.ZeroHash) await sleep(200); }
   const proofEv = await adminReg.queryFilter(adminReg.filters.ErasureProofRecorded(carol.address), finalBlock);

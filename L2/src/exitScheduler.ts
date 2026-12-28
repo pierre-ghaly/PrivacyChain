@@ -3,9 +3,9 @@ import { config } from './config';
 import { getServiceSigner } from './serviceSigner';
 import { loadDeployment } from './l1Client';
 
-// An exit waits out its window on L1 and cannot run itself. This loop finalises every scheduled
+// An exit waits out its window on L1 and cannot run itself. This loop finalizes every scheduled
 // exit once the chain's clock reaches its deadline, signing with the key service's own account.
-// The user can finalise as well, so a stopped L2 never blocks an erasure.
+// The user can finalize as well, so a stopped L2 never blocks an erasure.
 // State is rebuilt from the chain at start, so a restart loses nothing.
 export function startExitScheduler(): void {
   const signer = getServiceSigner();
@@ -40,7 +40,7 @@ export function startExitScheduler(): void {
         }
         try {
           await (await contract.finalizeExit(user)).wait();
-          console.log(`[L2] Finalised exit for ${user}`);
+          console.log(`[L2] Finalized exit for ${user}`);
           pending.delete(user);
         } catch (err: any) {
           signer.reset();
